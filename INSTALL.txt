@@ -2,7 +2,8 @@ LOOKHERE
 Show your screen, say what's wrong, paste it into any AI chat.
 
 Lookhere records your screen and your voice while you point at things. When you stop,
-the video is copied so you can paste it straight into ChatGPT, Claude or any other chat.
+your notes and the key moments are copied so you can paste them straight into ChatGPT,
+Claude or any other chat.
 
 
 INSTALL
@@ -24,13 +25,12 @@ HOW TO USE IT
    and a soft ding plays when it's recording.
 2. Talk through your problem while you click around and point at things.
 3. Press Ctrl+Alt+H again (or the red square on the bar) to finish.
-4. A couple of seconds later the video is on your clipboard. Click into your AI chat
-   and press Ctrl+V.
+4. A few seconds later it's on your clipboard. Click into your AI chat and press Ctrl+V.
 
 While recording:
   Ctrl+Alt+P   pause and resume (paused parts are cut out of the video you paste)
   Ctrl+Alt+M   draw on the screen (or click the pencil on the bar), drag to draw
-  Esc          cancel and throw the recording away
+  Esc Esc      press Esc twice to cancel and throw the recording away (one Esc only warns)
 
 
 THE TRAY ICON

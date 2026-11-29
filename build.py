@@ -82,7 +82,8 @@ def main():
          "--collect-all", "av", "--collect-all", "sounddevice",
          "--hidden-import", "pynput.keyboard._win32", "--hidden-import", "pynput.mouse._win32",
          "--hidden-import", "pystray._win32", "--hidden-import", "process",
-         "--exclude-module", "nvidia", "--exclude-module", "PyInstaller",
+         "--hidden-import", "notes", "--hidden-import", "gpu_libs",
+         "--exclude-module", "nvidia", "--exclude-module", "PyInstaller", "--exclude-module", "speech_mlx",
          os.path.join(HERE, "screen_explain.py")])
 
     # Compiled leftovers inside package metadata carry this PC's folder paths: don't ship them.

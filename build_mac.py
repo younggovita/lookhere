@@ -102,7 +102,10 @@ def build(version):
          "--collect-all", "av", "--collect-all", "sounddevice",
          "--hidden-import", "pynput.keyboard._darwin", "--hidden-import", "pynput.mouse._darwin",
          "--hidden-import", "pystray._darwin", "--hidden-import", "process", "--hidden-import", "mic",
-         "--hidden-import", "mac", "--hidden-import", "macmenu",
+         "--hidden-import", "mac", "--hidden-import", "macmenu", "--hidden-import", "notes",
+         # the large voice model on the Mac's GPU (speech_mlx.py)
+         "--hidden-import", "speech_mlx", "--collect-all", "mlx", "--collect-all", "mlx_whisper",
+         "--hidden-import", "mlx_whisper.transcribe", "--exclude-module", "gpu_libs",
          "--exclude-module", "nvidia", "--exclude-module", "PyInstaller", "--exclude-module", "imageio_ffmpeg",
          os.path.join(HERE, "screen_explain.py")])
     app = os.path.join(WORK, "app", "Lookhere.app")

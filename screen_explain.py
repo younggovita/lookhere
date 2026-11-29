@@ -52,6 +52,7 @@ from hud import Hud
 OS_NAME = "macOS" if paths.MAC else "Windows"
 PASTE_KEYS = "Cmd+V" if paths.MAC else "Ctrl+V"
 BUILD_TIMEOUT = 900  # seconds without a word from the build before it's treated as hung
+ESC_CONFIRM = 2.0  # seconds: a second Esc within this scraps the recording
 # Shortcuts nobody should lose to a recorder: copy, paste, cut, undo, select all, save...
 RESERVED_KEYS = set("cvxzasfpntwqy")
 MENU_HINT = "Click the menu bar icon" if paths.MAC else "Right-click the tray icon"
@@ -83,6 +84,9 @@ CONFIG = {
     "draw_style": "shadow",     # drawn marks: "shadow" (default), "outline" or "plain"
     "theme": "auto",            # auto = white or black pill following Windows light/dark; or "dark" / "light"
     "video_encoder": "auto",    # auto picks the first that works: NVIDIA, AMD, Intel, then Windows' own
+    "gpu_speech": True,         # NVIDIA PCs: fetch the GPU speech libraries and the large voice model once
+    "vocabulary": [],           # names and words the voice model should expect, e.g. ["Figma", "Kubernetes"]
+    "paste_images": 9,          # starred frames attached to each paste, plus notes.txt (ChatGPT takes about 10 files)
 }
 DEFAULT_KEYS = {k: CONFIG[k] for k in ("hotkey", "pause_hotkey", "draw_hotkey")}
 _cfg_path = os.path.join(HERE, "config.json")
@@ -213,35 +217,19 @@ def video_encoder():
     return _ENCODER
 
 
-class ScreenVideo:
-    """Full-motion video of every monitor, real cursor included, via ffmpeg desktop duplication
-    on the GPU. One .mkv per monitor (mkv survives a hard stop). Used for the chat preview."""
+class _OneScreen:
+    """One ffmpeg desktop-duplication process recording one monitor to one .mkv."""
 
-    def __init__(self, rec_dir, n_outputs, fps=30):
-        self.files = ["screen%d.mkv" % i for i in range(n_outputs)]
+    def __init__(self, exe, enc, quality, tail, idx, fps, path, log_path):
+        self.path = path
         self.start_mono = None
-        exe = ffmpeg_exe()
-        if not exe:
-            raise RuntimeError("ffmpeg not found")
-        enc = video_encoder()
-        # NVENC takes the GPU frames directly; other encoders get them copied to system memory.
-        tail = "" if enc == "h264_nvenc" else ",hwdownload,format=bgra,format=nv12"
-        graph = ";".join("ddagrab=output_idx=%d:framerate=%d:draw_mouse=1%s[v%d]" % (i, fps, tail, i)
-                         for i in range(n_outputs))
-        quality = {"h264_nvenc": ["-preset", "p4", "-cq", "28"], "h264_amf": ["-quality", "speed", "-qp_i", "26", "-qp_p", "28"],
-                   "h264_qsv": ["-preset", "veryfast", "-global_quality", "28"],
-                   "h264_mf": ["-b:v", "6M"]}.get(enc, [])
         cmd = [exe, "-hide_banner", "-v", "error", "-stats_period", "0.1", "-progress", "pipe:1",
-               "-filter_complex", graph]
-        for i, name in enumerate(self.files):
-            cmd += ["-map", "[v%d]" % i, "-c:v", enc, *quality, "-y", os.path.join(rec_dir, name)]
+               "-filter_complex", "ddagrab=output_idx=%d:framerate=%d:draw_mouse=1%s[v]" % (idx, fps, tail),
+               "-map", "[v]", "-c:v", enc, *quality, "-y", path]
         self.proc = tie_to_app(subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                                stderr=open(os.path.join(rec_dir, "ffmpeg.log"), "w"),
-                                                text=True, creationflags=paths.NO_WINDOW))
-        self.path = os.path.join(rec_dir, self.files[0])
+                                                stderr=open(log_path, "w"), text=True,
+                                                creationflags=paths.NO_WINDOW))
         threading.Thread(target=self._read_progress, daemon=True).start()
-
-    STOP_LAG = 0.045  # seconds between sending "q" and ffmpeg's last captured frame (measured: 0.02-0.07)
 
     def _read_progress(self):
         # A rough start time from the first report with real output time. It is late by however long
@@ -255,15 +243,18 @@ class ScreenVideo:
                 if us > 0 and self.start_mono is None:
                     self.start_mono = time.monotonic() - us / 1e6
 
-    def ended(self):
-        return self.proc.poll() is not None
-
-    def stop(self):
-        asked = None
+    def ask_stop(self):
         try:
-            asked = time.monotonic()
             self.proc.stdin.write("q")
             self.proc.stdin.flush()
+            return time.monotonic()
+        except Exception:
+            return None
+
+    def finish(self, asked):
+        try:
+            if asked is None:
+                raise RuntimeError("couldn't ask ffmpeg to stop")
             self.proc.wait(timeout=10)
         except Exception:
             asked = None
@@ -278,7 +269,7 @@ class ScreenVideo:
         if asked is not None and self.proc.returncode == 0:
             length = self._length()
             if length > 0:
-                self.start_mono = asked + self.STOP_LAG - length
+                self.start_mono = asked + ScreenVideo.STOP_LAG - length
         return self.proc.returncode
 
     def _length(self):
@@ -292,6 +283,53 @@ class ScreenVideo:
         except Exception as e:
             log("couldn't read the screen video's length: %r" % e)
         return 0.0
+
+
+class ScreenVideo:
+    """Full-motion video of every monitor, real cursor included, via ffmpeg desktop duplication
+    on the GPU. One ffmpeg and one .mkv per monitor (mkv survives a hard stop): in a single ffmpeg
+    the monitors share one filter graph, and the second one dropped to 9-15 fps."""
+
+    STOP_LAG = 0.045  # seconds between sending "q" and ffmpeg's last captured frame (measured: 0.02-0.07)
+
+    def __init__(self, rec_dir, n_outputs, fps=30):
+        self.files = ["screen%d.mkv" % i for i in range(n_outputs)]
+        exe = ffmpeg_exe()
+        if not exe:
+            raise RuntimeError("ffmpeg not found")
+        enc = video_encoder()
+        # NVENC takes the GPU frames directly; other encoders get them copied to system memory.
+        tail = "" if enc == "h264_nvenc" else ",hwdownload,format=bgra,format=nv12"
+        quality = {"h264_nvenc": ["-preset", "p4", "-cq", "28"], "h264_amf": ["-quality", "speed", "-qp_i", "26", "-qp_p", "28"],
+                   "h264_qsv": ["-preset", "veryfast", "-global_quality", "28"],
+                   "h264_mf": ["-b:v", "6M"]}.get(enc, [])
+        if enc != "h264_mf":  # a keyframe every 2 s: pulling a frame from any moment decodes at most 2 s
+            quality = quality + ["-g", str(fps * 2)]
+        self.screens = []
+        try:
+            for i, name in enumerate(self.files):
+                self.screens.append(_OneScreen(exe, enc, quality, tail, i, fps, os.path.join(rec_dir, name),
+                                               os.path.join(rec_dir, "ffmpeg.log" if i == 0 else "ffmpeg%d.log" % i)))
+        except BaseException:
+            self.stop()
+            raise
+        self.path = self.screens[0].path
+
+    @property
+    def start_mono(self):
+        """When the first screen's video went live (the pill's "Starting" ends here)."""
+        return self.screens[0].start_mono if self.screens else None
+
+    @property
+    def start_monos(self):
+        return [s.start_mono for s in self.screens]
+
+    def ended(self):
+        return any(s.proc.poll() is not None for s in self.screens)
+
+    def stop(self):
+        asked = [s.ask_stop() for s in self.screens]  # all at once, so the videos end together
+        return max([0] + [s.finish(a) for s, a in zip(self.screens, asked)])
 
 
 class MacScreenVideo:
@@ -320,6 +358,10 @@ class MacScreenVideo:
     @property
     def start_mono(self):
         return self.recs[0].start_mono if self.recs and self.recs[0].start_mono else None
+
+    @property
+    def start_monos(self):
+        return [r.start_mono for r in self.recs]
 
     def ended(self):
         return self.error is not None or any(r.finished.is_set() for r in self.recs)
@@ -811,7 +853,12 @@ class Recorder:
         if self.video:
             rc = self.video.stop()
             if self.video.start_mono is not None:
-                video = {"files": self.video.files, "offset": round(self.video.start_mono - self.t0, 3),
+                # offset = seconds after t0 that frame 0 of the first file was captured; offsets = one
+                # per file (each monitor has its own recorder, so they start a few ms apart)
+                monos = getattr(self.video, "start_monos", None) or [self.video.start_mono] * len(self.video.files)
+                first = self.video.start_mono
+                video = {"files": self.video.files, "offset": round(first - self.t0, 3),
+                         "offsets": [round((m if m is not None else first) - self.t0, 3) for m in monos],
                          "ffmpeg_exit": rc}
             else:
                 log("screen video produced no frames (exit %s), see ffmpeg.log" % rc)
@@ -1180,12 +1227,15 @@ class App:
                 CONFIG[name] = DEFAULT_KEYS[name]
                 self.keys[name] = SystemHotkey(CONFIG[name], on_press)
         self.hotkeys = self.keys["hotkey"]
+        self._esc_at = None
         self.esc_listener = None
         self.capture = None
         self._captured_at = 0.0
         self._build_heard = 0.0
         self.capture_target = "hotkey"
         self.update_info = None
+        self._announced = CONFIG.get("announced_update")  # the version people were last told about
+        self.video_building = set()  # recordings pasted whose video is still being made
         self.drawer = None
         self.menu = None
         self.icon = TrayIcon("lookhere", tray_image(IDLE), "Lookhere (%s to record)" % self.hotkey_label,
@@ -1197,7 +1247,7 @@ class App:
                              lambda *_: self.events.put("pause")),
             pystray.MenuItem(lambda _: "Draw on screen (%s)" % self.label("draw_hotkey"),
                              lambda *_: self.events.put("draw")),
-            pystray.MenuItem("Cancel recording (Esc)", lambda *_: self.events.put("cancel")),
+            pystray.MenuItem("Cancel recording (Esc twice)", lambda *_: self.events.put("cancel")),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("History...", lambda *_: self.events.put("history")),
             pystray.MenuItem("Copy last recording again", lambda *_: self.events.put("recopy")),
@@ -1281,7 +1331,7 @@ class App:
                     self._handle(ev)
                 except Exception as e:
                     log("error handling %r: %r\n%s" % (ev, e, traceback.format_exc()))
-                    if self.state == "recording" and ev not in ("toggle", "pause", "draw", "cancel") \
+                    if self.state == "recording" and ev not in ("toggle", "pause", "draw", "cancel", "esc") \
                             and self.recorder.active:
                         continue  # a side action failed (History, Settings...): keep recording
                     self._abandon_recording()
@@ -1310,7 +1360,11 @@ class App:
                 self.dinged = True
                 self.ding()
             timer = "%d:%02d" % (s // 60, s % 60)
-            if r.paused:
+            if self._esc_at is not None and time.monotonic() - self._esc_at > ESC_CONFIRM:
+                self._esc_at = None
+            if self._esc_at is not None:
+                self.hud.show("paused" if r.paused else "recording", "Esc again to scrap", right=timer)
+            elif r.paused:
                 self.hud.show("paused", "Paused", right=timer)
             elif r.drawing:
                 self.hud.show("draw", "Drawing", right=timer)
@@ -1332,6 +1386,15 @@ class App:
         elif ev == "cancel":
             if self.state == "recording":
                 self.cancel()
+        elif ev == "esc":
+            if self.state == "recording":
+                now = time.monotonic()
+                if self._esc_at is not None and now - self._esc_at <= ESC_CONFIRM:
+                    self._esc_at = None
+                    self.cancel()
+                else:
+                    self._esc_at = now
+                    log("esc once: press again within %gs to scrap" % ESC_CONFIRM)
         elif ev == "pause":
             if self.state == "recording":
                 if self.recorder.drawing:
@@ -1345,9 +1408,9 @@ class App:
         elif isinstance(ev, tuple) and ev[0] == "update_found":
             self.update_info = ev[1]
             self.icon.update_menu()
-            if self.state == "idle":
-                self.hud.show("done", "Lookhere %s is available" % ev[1]["version"],
-                              "%s, then Update" % MENU_HINT, hold=6)
+            if len(ev) > 2 and ev[2]:  # "Check for updates" from the menu: always answer
+                self._announced = None
+            self._announce_update()
         elif isinstance(ev, tuple) and ev[0] == "up_to_date":
             self.hud.show("done", "Lookhere is up to date", "Version %s" % paths.VERSION, hold=3)
         elif isinstance(ev, tuple) and ev[0] == "update_failed":
@@ -1450,11 +1513,14 @@ class App:
         self.return_hwnd = mac.frontmost_pid() if paths.MAC else user32.GetForegroundWindow()
         rec_dir = self.recorder.dir
         self.worker = Worker(rec_dir, lambda line: self.events.put(("worker", rec_dir, line)))
+        # Esc twice within ESC_CONFIRM s scraps the take; one Esc only warns. Windows listens without
+        # taking the key, so one Esc still closes a pop-up in the app you're in. Only while recording.
+        self._esc_at = None
         if paths.MAC:  # Esc as a hotkey while recording (a key listener needs Accessibility)
-            self.esc_listener = mac.Hotkey("esc", lambda: self.events.put("cancel"))
+            self.esc_listener = mac.Hotkey("esc", lambda: self.events.put("esc"))
         else:
             self.esc_listener = keyboard.Listener(
-                on_press=lambda k: self.events.put("cancel") if k == keyboard.Key.esc else None)
+                on_press=lambda k: self.events.put("esc") if k == keyboard.Key.esc else None)
             self.esc_listener.start()
         self.hud.show("arming", "Starting")
 
@@ -1533,18 +1599,53 @@ class App:
         fetch the speech model (~460 MB) with the pill saying so."""
         if not paths.MAC:  # Macs record with ScreenCaptureKit, no encoder to pick
             video_encoder()
-        if models_cached():
+        if not models_cached():
+            self.hud.show("processing", "Getting Lookhere ready", "Downloading the speech model (one time, ~460 MB)",
+                          progress=None)
+            p = subprocess.run(paths.worker_cmd("-", ["--download"]), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", creationflags=paths.NO_WINDOW)
+            if p.returncode == 0:
+                self.hud.show("done", "Lookhere is ready", "Press %s to record" % self.hotkey_label, hold=4)
+            else:
+                log("model download failed: %s" % p.stderr[-1500:])
+                self.hud.show("error", "Couldn't download the speech model",
+                              "Recordings still work, without a transcript. Restart Lookhere to retry", hold=7)
+                return
+        self._gpu_speech()
+
+    def _gpu_speech(self):
+        """NVIDIA PCs: quietly fetch the GPU speech libraries (~530 MB, once) and the large voice model
+        (~1.6 GB, once), so later recordings are transcribed on the GPU, faster and more accurately.
+        Until both are here, recordings use the small model as before."""
+        if not CONFIG["gpu_speech"]:
             return
-        self.hud.show("processing", "Getting Lookhere ready", "Downloading the speech model (one time, ~460 MB)",
-                      progress=None)
+        if paths.MAC:  # Apple Silicon: the large model on the GPU through MLX, nothing else to fetch
+            try:
+                import speech_mlx
+            except Exception:
+                return
+            if not speech_mlx.available() or models_cached(speech_mlx.CACHE_NAME, speech_mlx.FILES):
+                return
+            log("fetching the large voice model for the Mac's GPU")
+            p = subprocess.run(paths.worker_cmd("-", ["--download"]), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", creationflags=paths.NO_WINDOW)
+            log("GPU speech %s" % ("ready" if models_cached(speech_mlx.CACHE_NAME, speech_mlx.FILES)
+                                   else "download failed: %s" % p.stderr[-800:]))
+            return
+        import gpu_libs
+        if not gpu_libs.has_nvidia() or (paths.GPU_SPEECH and gpu_model_cached()):
+            return
+        if not gpu_libs.installed():
+            log("fetching the GPU speech libraries")
+            if not gpu_libs.ensure(log=log):
+                return
+        if gpu_model_cached():
+            return
+        log("fetching the large voice model for GPU speech")
         p = subprocess.run(paths.worker_cmd("-", ["--download"]), capture_output=True, text=True,
                            encoding="utf-8", errors="replace", creationflags=paths.NO_WINDOW)
-        if p.returncode == 0:
-            self.hud.show("done", "Lookhere is ready", "Press %s to record" % self.hotkey_label, hold=4)
-        else:
-            log("model download failed: %s" % p.stderr[-1500:])
-            self.hud.show("error", "Couldn't download the speech model",
-                          "Recordings still work, without a transcript. Restart Lookhere to retry", hold=7)
+        log("GPU speech %s" % ("ready" if p.returncode == 0 and gpu_model_cached()
+                               else "download failed: %s" % p.stderr[-800:]))
 
     # ---------- microphone ----------
     def test_mic(self, seconds=4):
@@ -1596,7 +1697,7 @@ class App:
             dict(label=lambda: "Resume" if rec() and self.recorder.paused else "Pause",
                  hint=self.label("pause_hotkey"), action=lambda: put("pause"), enabled=rec),
             dict(label="Draw on screen", hint=self.label("draw_hotkey"), action=lambda: put("draw"), enabled=rec),
-            dict(label="Cancel recording", hint="Esc", action=lambda: put("cancel"), enabled=rec, danger=True),
+            dict(label="Cancel recording", hint="Esc Esc", action=lambda: put("cancel"), enabled=rec, danger=True),
             dict(sep=True),
             dict(label="History", action=lambda: put("history")),
             dict(label="Copy last recording again", action=lambda: put("recopy")),
@@ -1770,7 +1871,7 @@ class App:
             return
         if updater.is_newer(info):
             log("update available: %s" % info["version"])
-            self.events.put(("update_found", info))
+            self.events.put(("update_found", info, manual))
         elif manual:
             self.events.put(("up_to_date", None))
 
@@ -1810,16 +1911,27 @@ class App:
             self.events.put(("update_failed", str(e)))
 
     def _to_clipboard(self, rec_dir):
-        """Put a finished recording's video (and its fallback text) on the clipboard. True if it's there."""
-        video = os.path.join(rec_dir, "preview.mp4")
-        if not os.path.exists(video):
-            return False
+        """Put a finished recording on the clipboard: the notes as text plus the starred frames as
+        image files (pasting attaches them in Claude, ChatGPT and other chat apps). Recordings from
+        before 0.4 paste their video. True if it's there."""
         try:
             with open(os.path.join(rec_dir, "message.txt"), encoding="utf-8") as f:
                 text = f.read()
         except OSError:
+            text = None
+        try:
+            with open(os.path.join(rec_dir, "paste.json"), encoding="utf-8") as f:
+                files = [os.path.join(rec_dir, p) for p in json.load(f)["files"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            files = None
+        if files is None:  # an older recording: its video
+            video = os.path.join(rec_dir, "preview.mp4")
+            if not os.path.exists(video):
+                return False
+            files = [video]
+        if text is None:
             text = "I made a screen recording to show you what I mean."
-        return set_clipboard(text, [video]) is not False
+        return set_clipboard(text, files) is not False
 
     def _clipboard_busy(self):
         self.hud.show("error", "Couldn't reach the clipboard", "Another app is using it. Copy it again from History",
@@ -1835,8 +1947,9 @@ class App:
     def recopy(self):
         """Put the newest finished recording back on the clipboard."""
         root = CONFIG["recordings_dir"]
+        import history
         done = sorted(n for n in (os.listdir(root) if os.path.isdir(root) else [])
-                      if os.path.exists(os.path.join(root, n, "preview.mp4")))
+                      if history.finished(os.path.join(root, n)))
         if not done:
             self.hud.show("error", "No finished recording yet", "Record one with %s" % self.hotkey_label, hold=3)
             return
@@ -1850,8 +1963,34 @@ class App:
     def _reset(self):
         self.state = "idle"
         self._set_tray(IDLE)
+        if self.update_info and self._announced != self.update_info["version"]:
+            self._announce_update()  # found mid-recording: say so now it's done
+
+    def _announce_update(self):
+        """Tell people a new version is out, once per version: the pill (when nothing else is on it)
+        and, on Windows, a notification that stays in the notification centre."""
+        info = self.update_info
+        if not info or self._announced == info["version"] or self.state != "idle":
+            return
+        self._announced = info["version"]
+        if CONFIG.get("announced_update") != info["version"]:
+            save_setting("announced_update", info["version"])  # once per version, across restarts too
+        self.hud.show("done", "Lookhere %s is available" % info["version"], "%s, then Update" % MENU_HINT, hold=8)
+        if not paths.MAC:
+            try:
+                self.icon.notify("Right-click the Lookhere icon, then Update to %s." % info["version"],
+                                 "Lookhere %s is available" % info["version"])
+            except Exception as e:
+                log("update notification failed: %r" % e)
 
     def _worker_line(self, rec_dir, line):
+        if line.startswith("DONE ") or line.startswith("EXIT "):
+            self.video_building.discard(rec_dir)
+        if line.startswith("DONE "):
+            log("video finished for %s" % os.path.basename(rec_dir))  # it comes after the paste
+            import history
+            if history._win is not None:
+                history._win.refresh()
         if self.state != "processing" or rec_dir != self.recorder.dir:
             return
         self._build_heard = time.monotonic()
@@ -1859,7 +1998,11 @@ class App:
             _, frac, text = line.split(" ", 2)
             self.hud.show("processing", "Building your recording", text, progress=float(frac))
             log("stage %s %s" % (frac, text))
-        elif line.startswith("DONE "):
+        elif line.startswith("PASTE ") or line.startswith("DONE "):
+            # The notes and frames are ready: paste now; the worker goes on to make the video.
+            log("paste ready %s" % line[6:200])
+            if line.startswith("PASTE "):
+                self.video_building.add(rec_dir)
             self.finish(rec_dir, True)
         elif line.startswith("EXIT ") and line != "EXIT 0":
             log("process.py failed (%s), see process-last.log" % line)
@@ -1905,15 +2048,20 @@ class App:
         self.root.mainloop()
 
 
-def models_cached():
-    """True once the speech model has fully downloaded (a folder alone can be an interrupted download)."""
+def models_cached(repo="Systran--faster-whisper-small.en", files=("model.bin",)):
+    """True once the speech model has fully downloaded (a folder alone can be an interrupted download).
+    `files`: any one of them marks a complete download (MLX models have weights.safetensors)."""
     hub = os.environ.get("HF_HUB_CACHE") or os.path.join(
         os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface"), "hub")
-    snaps = os.path.join(hub, "models--Systran--faster-whisper-small.en", "snapshots")
+    snaps = os.path.join(hub, "models--%s" % repo, "snapshots")
     try:
-        return any(os.path.exists(os.path.join(snaps, s, "model.bin")) for s in os.listdir(snaps))
+        return any(os.path.exists(os.path.join(snaps, s, f)) for s in os.listdir(snaps) for f in files)
     except OSError:
         return False
+
+
+def gpu_model_cached():
+    return models_cached("mobiuslabsgmbh--faster-whisper-large-v3-turbo")
 
 
 def selftest(seconds=5):
@@ -1940,11 +2088,13 @@ def selftest(seconds=5):
             "encoder": "ScreenCaptureKit" if paths.MAC else _ENCODER, "video_live": bool(meta.get("video")), "frames": len(meta["frames"]),
             "build_seconds": round(time.monotonic() - t_stop, 1), "worker_exit": w.returncode,
             "worker_last_lines": lines[-3:], "files": files,
-            "transcription": next((l for l in open(os.path.join(r.dir, "recording.md"), encoding="utf-8")
-                                   if "Transcription:" in l), "").strip(),
+            "transcription": next((l for l in open(os.path.join(r.dir, "review.md"), encoding="utf-8")
+                                   if "Voice:" in l), "").strip(),
+            "paste": json.load(open(os.path.join(r.dir, "paste.json"), encoding="utf-8")),
+            "paste_seconds": next((json.loads(l[6:]).get("seconds") for l in lines if l.startswith("PASTE ")), None),
         })
-        out["ok"] = (w.returncode == 0 and files.get("preview.mp4", 0) > 10000 and "recording.md" in files
-                     and out["video_live"])
+        out["ok"] = (w.returncode == 0 and files.get("preview.mp4", 0) > 10000 and "review.md" in files
+                     and "message.txt" in files and out["paste_seconds"] is not None and out["video_live"])
         try:  # 0 = pure silence: on a Mac, Lookhere doesn't have the Microphone permission
             import numpy as np
             import soundfile

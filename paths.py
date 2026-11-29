@@ -30,8 +30,11 @@ except OSError:
     VERSION = "dev"
 
 # GPU speech needs ~2 GB of NVIDIA libraries: present in the source venv, not shipped in the installer.
+# Installed copies fetch the two cuBLAS DLLs on demand (gpu_libs.py) into <DATA>\gpu\nvidia\cublas\bin.
 CUDA_DIRS = glob.glob(os.path.join(RES, "nvidia", "*", "bin")) + \
-    glob.glob(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "*", "bin"))
+    glob.glob(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "*", "bin")) + \
+    [d for d in glob.glob(os.path.join(DATA, "gpu", "nvidia", "*", "bin"))
+     if all(os.path.exists(os.path.join(d, n)) for n in ("cublas64_12.dll", "cublasLt64_12.dll"))]
 GPU_SPEECH = bool(CUDA_DIRS)
 
 

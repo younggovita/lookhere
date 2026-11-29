@@ -1,18 +1,16 @@
-"""Turn a raw Lookhere recording folder into a bundle any AI chat can read.
+"""Turn a raw Lookhere recording folder into what gets pasted into an AI chat.
 
-Usage: process.py <recording_dir> [--max-frames N] [--keep-raw]
+Usage: process.py <recording_dir> [--wait] [--frame M:SS] [--no-video]
 
-Writes into the recording folder:
-  recording.md   transcript + timeline of frames, the file Claude reads
-  frames/        the chosen frames, cursor and clicks marked, sized for Claude
-  transcript.txt plain timestamped transcript
-  message.txt    the text that goes on the clipboard
-  preview.mp4    full screen video with cursor, following the cursor across monitors, with your voice,
-                 for Claude to post in the chat (falls back to a slideshow of frames without screen video)
-  preview.jpg    contact sheet of the chosen frames, same purpose
+In this order (the paste never waits for the video):
+  transcript.txt  timed transcript (large-v3-turbo on the GPU when there is one, else small.en)
+  frames/, review.md, message.txt, paste.json
+                  the notes and their frames (notes.py); "PASTE" on stdout tells the app to paste
+  preview.mp4     the screen video following the cursor across monitors, with the voice, for
+                  replaying from History (chats don't watch video)
+  result.json     lengths, counts and timings
 """
 import argparse
-import glob
 import json
 import os
 import shutil
@@ -26,22 +24,18 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import soundfile as sf
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run with -I: find paths.py
 import paths  # noqa: E402
 
-# CUDA libraries from the nvidia-* wheels (source venv only; the installer ships CPU speech).
+# CUDA libraries: the nvidia-* wheels in the source venv, or the two DLLs installed copies fetch (gpu_libs.py).
 for _b in paths.CUDA_DIRS:
     os.add_dll_directory(_b)
     os.environ["PATH"] = _b + os.pathsep + os.environ["PATH"]
 
 MAX_FRAMES = 36
 LONG_EDGE = 1568       # Claude's sweet spot for image detail vs tokens
-MIN_GAP = 2.0          # seconds; non-click frames closer than this to a chosen frame are skipped
-PRIORITY = {"click": 3, "draw": 3, "point": 2.5, "after_click": 2, "change": 1.5, "periodic": 1}
-# Words that mean "look where my cursor is": frames near them are kept like clicks.
-POINTING_WORDS = {"this", "here", "that", "these", "those", "there", "it"}
 TRAIL_SECONDS = 2.0
 
 
@@ -65,16 +59,32 @@ def mono_audio(rec_dir):
     return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
 
 
-MODELS = ([("large-v3-turbo", "cuda", "float16")] if paths.GPU_SPEECH else []) + [("small.en", "cpu", "int8")]
+def _metal():
+    try:
+        import speech_mlx
+        return speech_mlx.available()
+    except Exception:
+        return False
 
 
-def whisper_model(name, device, compute, **kw):
+# The large model on the GPU (NVIDIA with its libraries here, or an Apple Silicon Mac), raced
+# against the small one on the CPU.
+MODELS = ([("large-v3-turbo", "cuda", "float16")] if paths.GPU_SPEECH else
+          [("large-v3-turbo", "metal", "float16")] if paths.MAC and _metal() else []) + [("small.en", "cpu", "int8")]
+
+
+def whisper_model(name, device, compute, download=True, **kw):
     """The speech model from this computer's copy, with no network call; downloaded only if it
-    isn't here yet (first run)."""
+    isn't here yet (first run) and `download` allows it."""
+    if device == "metal":
+        import speech_mlx
+        return speech_mlx.MetalWhisper(download=download)
     from faster_whisper import WhisperModel
     try:
         return WhisperModel(name, device=device, compute_type=compute, local_files_only=True, **kw)
     except Exception:
+        if not download:
+            raise
         return WhisperModel(name, device=device, compute_type=compute, **kw)
 
 
@@ -89,29 +99,47 @@ def load_model(start=0):
     raise last
 
 
-def load_models():
-    """Every model in MODELS that loads: the GPU one and a small CPU one."""
+def load_models(download=False):
+    """Every model in MODELS that loads: the GPU one and a small CPU one. Only the small one is
+    fetched here on a first run; the GPU one (~1.6 GB) is fetched in the background by --download,
+    so a recording never waits on it."""
     loaded = []
     for i, (name, device, compute) in enumerate(MODELS):
         try:
             kw = {"cpu_threads": 4} if device == "cpu" else {}
-            loaded.append((whisper_model(name, device, compute, **kw), i))
+            loaded.append((whisper_model(name, device, compute, download=download or device == "cpu", **kw), i))
+            if download:
+                print("LOADED %s on %s" % (name, device), flush=True)
         except Exception as e:
             print("loading %s on %s failed: %r" % (name, device, e), file=sys.stderr)
     return loaded
 
 
-def transcribe_race(audio, models):
+# Names and UI words the speech model should expect, given to it as "hotwords" in every 30 s window.
+# Hotwords help the model spell names it would otherwise mishear (from Mahon's v2). Add your own with "vocabulary"
+# in config.json (a list of words or one string).
+VOCAB = "Lookhere, Claude, ChatGPT, Codex. The nav, hero, CTA button, dropdown, modal, tooltip, hover state, padding."
+
+
+def vocabulary(cfg):
+    extra = cfg.get("vocabulary") or ""
+    if isinstance(extra, (list, tuple)):
+        extra = ", ".join(str(w) for w in extra if str(w).strip())
+    extra = str(extra).strip().rstrip(".")
+    return (extra + ". " + VOCAB) if extra else VOCAB
+
+
+def transcribe_race(audio, models, vocab=VOCAB):
     """Run every loaded model at once and take the first to finish. Normally the GPU wins in a
     couple of seconds; when another app (Blender, a game) has the GPU pinned, GPU transcription
     can take 50x longer and the CPU model wins instead."""
     if not models:
-        return transcribe(audio)
+        return transcribe(audio, vocab=vocab)
     results = queue.Queue()
 
     def run(model, idx):
         try:
-            results.put(("ok", transcribe(audio, model, idx, fallback=False)))
+            results.put(("ok", transcribe(audio, model, idx, fallback=False, vocab=vocab)))
         except Exception as e:
             results.put(("err", e))
 
@@ -126,14 +154,16 @@ def transcribe_race(audio, models):
     raise err
 
 
-def transcribe(audio, model=None, idx=0, fallback=True):
+def transcribe(audio, model=None, idx=0, fallback=True, vocab=VOCAB):
     """Word-timed transcript. Falls back to the next model in MODELS if one fails."""
     while True:
         if model is None:
             model, idx = load_model(idx)
         try:
+            if MODELS[idx][1] == "metal":
+                return model.words(audio, vocab), "large-v3-turbo on the Mac's GPU"
             segs, _ = model.transcribe(audio, language="en", vad_filter=True, word_timestamps=True,
-                                       condition_on_previous_text=False)
+                                       condition_on_previous_text=False, hotwords=vocab or None)
             words = [{"start": w.start, "end": w.end, "word": w.word.strip()}
                      for s in segs for w in (s.words or []) if w.word.strip()]
             return words, "%s on %s" % MODELS[idx][:2]
@@ -156,47 +186,6 @@ def phrases(words, max_words=14, gap=0.5):
                         "text": " ".join(x["word"] for x in cur)})
             cur = []
     return out
-
-
-def pointing_times(words):
-    return [w["start"] for w in words if w["word"].lower().strip(".,?!'\"") in POINTING_WORDS]
-
-
-def choose_frames(frames, max_frames, cue_times=()):
-    """Clicks and frames where he said "this/here" first, then farthest-point sampling over the rest."""
-    if not frames:
-        return []
-    clicks = [f for f in frames if f["kind"] in ("click", "draw")]
-    for t in cue_times:
-        near = [f for f in frames if f["kind"] != "click" and -0.5 <= f["t"] - t <= 1.5]
-        if near:
-            best = min(near, key=lambda f: (abs(f["t"] - (t + 0.3)), -PRIORITY.get(f["kind"], 1)))
-            if best not in clicks:
-                clicks.append(best)
-    clicks.sort(key=lambda f: f["t"])
-    budget_clicks = int(max_frames * 0.6)
-    if len(clicks) > budget_clicks:
-        idx = np.linspace(0, len(clicks) - 1, budget_clicks).round().astype(int)
-        clicks = [clicks[i] for i in sorted(set(idx))]
-    chosen = list(clicks)
-    for must in (frames[0], frames[-1]):
-        if must not in chosen:
-            chosen.append(must)
-    rest = [f for f in frames if f not in chosen]
-    while rest and len(chosen) < max_frames:
-        best, best_score = None, -1.0
-        for f in rest:
-            gap = min(abs(f["t"] - c["t"]) for c in chosen)
-            if gap < MIN_GAP and f["kind"] not in ("after_click", "point"):
-                continue
-            score = gap * PRIORITY.get(f["kind"], 1)
-            if score > best_score:
-                best, best_score = f, score
-        if best is None:
-            break
-        chosen.append(best)
-        rest.remove(best)
-    return sorted(chosen, key=lambda f: f["t"])
 
 
 def annotate(raw_path, frame, out_path, trail=(), long_edge=None):
@@ -300,6 +289,13 @@ def video_frame(exe, path, t, size=(96, 54)):
     return np.frombuffer(r.stdout, np.uint8).reshape(size[1], size[0]).astype(np.float32)
 
 
+def file_offsets(v):
+    """Seconds after the recording's start that frame 0 of each screen video was captured (each
+    monitor has its own recorder since 0.4; older recordings have one offset for all)."""
+    offs = v.get("offsets") or []
+    return [offs[i] if i < len(offs) and offs[i] is not None else v["offset"] for i in range(len(v["files"]))]
+
+
 def map_outputs(exe, rec, meta):
     """Which video file shows which monitor: compare a captured frame of each monitor with each video."""
     v = meta["video"]
@@ -311,9 +307,10 @@ def map_outputs(exe, rec, meta):
             continue
         ref = np.asarray(Image.open(os.path.join(rec, "frames_raw", f["file"])).convert("L").resize((96, 54)),
                          np.float32)
-        t = max(f["t"], v["offset"] + 0.1) - v["offset"]
+        offs = file_offsets(v)
         with ThreadPoolExecutor(len(v["files"])) as ex:
-            ths = list(ex.map(lambda name: video_frame(exe, os.path.join(rec, name), t), v["files"]))
+            ths = list(ex.map(lambda i: video_frame(exe, os.path.join(rec, v["files"][i]),
+                                                    max(f["t"], offs[i] + 0.1) - offs[i]), range(len(v["files"]))))
         scores = [999.0 if th is None else float(np.abs(th - ref).mean()) for th in ths]
         best = int(np.argmin(scores))
         if best not in used:
@@ -380,8 +377,9 @@ def build_full_preview(rec, meta, audio, out_path, size=(1920, 1080), kept=None)
         w, h = size
         for i, (a, b, mon) in enumerate(segs):
             # One seeked input per segment: only the part that is shown gets decoded (on the GPU).
-            cmd += ["-hwaccel", HWACCEL, "-ss", "%.3f" % (a - v["offset"]), "-t", "%.3f" % (b - a),
-                    "-i", os.path.join(rec, v["files"][mapping.get(mon, 0)])]
+            fi = mapping.get(mon, 0)
+            cmd += ["-hwaccel", HWACCEL, "-ss", "%.3f" % max(0.0, a - file_offsets(v)[fi]), "-t", "%.3f" % (b - a),
+                    "-i", os.path.join(rec, v["files"][fi])]
             pad = ",tpad=start_duration=%.3f:start_mode=clone" % lead if i == 0 and lead > 0.05 else ""
             parts.append("[%d:v]setpts=PTS-STARTPTS,fps=30,"
                          "scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:-1:-1,setsar=1%s[s%d]"
@@ -410,63 +408,6 @@ def build_full_preview(rec, meta, audio, out_path, size=(1920, 1080), kept=None)
                 return True
             print("full preview with %s failed: %s" % (codec[1], err[-1500:]), file=sys.stderr)
     return False
-
-
-def sheet_font(size, bold=False):
-    for name in (["seguisb.ttf"] if bold else []) + ["segoeui.ttf"]:
-        p = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", name)
-        if os.path.exists(p):
-            return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
-
-
-def build_contact_sheet(rec, meta, chosen, out_path, rows=6, cell=(640, 360)):
-    """The key moments for any chat app: each row is the whole screen next to a sharp close-up
-    around the cursor, so the AI can read exactly what was pointed at (a full 2560px screen
-    shrunk into a chat image is too small to read)."""
-    if not chosen:
-        return False
-    picks = sorted(chosen, key=lambda f: -PRIORITY.get(f["kind"], 1))[:rows]
-    picks.sort(key=lambda f: f["t"])
-    track = meta.get("track", [])
-    cw, ch = cell
-    gap, head = 10, 34
-    W = cw * 2 + gap * 3
-    sheet = Image.new("RGB", (W, len(picks) * (ch + head + gap) + gap), (24, 24, 27))
-    d = ImageDraw.Draw(sheet)
-    f_lab, f_sub = sheet_font(19, bold=True), sheet_font(16)
-    with tempfile.TemporaryDirectory() as tmp:
-        for i, f in enumerate(picks):
-            full = os.path.join(tmp, "f.png")
-            annotate(os.path.join(rec, "frames_raw", f["file"]), f, full,
-                     trail_for(f, track, meta["monitors"]), long_edge=100000)
-            im = Image.open(full).convert("RGB")
-            y = gap + i * (ch + head + gap)
-            d.text((gap, y + 6), "%s  %s" % (fmt(f["t"]), describe(f)), font=f_lab, fill=(245, 245, 247))
-            win = (f.get("window") or "")[:70]
-            d.text((gap + 8 + f_lab.getlength("%s  %s" % (fmt(f["t"]), describe(f))) + 12, y + 9), win,
-                   font=f_sub, fill=(150, 150, 160))
-            thumb = im.copy()
-            thumb.thumbnail((cw, ch))
-            sheet.paste(thumb, (gap, y + head))
-            # Close-up: a cell-sized window of the full-resolution screen centred on the cursor.
-            x, yc = f["cursor"]
-            zw, zh = cw, ch
-            left = int(min(max(0, x - zw / 2), max(0, im.width - zw)))
-            top = int(min(max(0, yc - zh / 2), max(0, im.height - zh)))
-            sheet.paste(im.crop((left, top, left + zw, top + zh)), (gap * 2 + cw, y + head))
-            d.rectangle((gap * 2 + cw, y + head, gap * 2 + cw * 2 - 1, y + head + ch - 1), outline=(90, 90, 100))
-    sheet.save(out_path, quality=88)
-    return True
-
-
-def describe(f):
-    if f["kind"] == "click":
-        c = f["click"] or {}
-        return "Clicked (%s)" % c.get("button", "left")
-    return {"after_click": "Screen after that click", "change": "Screen changed",
-            "point": "Pointed (cursor stopped here)", "draw": "Drew on the screen (lime marks)",
-            "periodic": "Screen"}.get(f["kind"], f["kind"])
 
 
 def trail_for(frame, track, monitors):
@@ -561,6 +502,22 @@ def apply_cuts(meta, audio, K):
     return out, audio
 
 
+def load_config():
+    """The tray app's config.json (vocabulary, paste_images); defaults when it's missing or damaged."""
+    try:
+        with open(os.path.join(paths.DATA, "config.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def frame_command(rec):
+    """The shell command review.md gives for pulling any other moment (`--frame <m:ss>`)."""
+    cmd = paths.worker_cmd(rec, ["--frame", "M:SS"])
+    return " ".join('"%s"' % c if (" " in c or "\\" in c) else c for c in cmd)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("rec_dir")
@@ -569,6 +526,8 @@ def main():
     ap.add_argument("--wait", action="store_true",
                     help="load the speech model now, then wait for 'go' on stdin (started when recording starts)")
     ap.add_argument("--download", action="store_true", help="just fetch the speech models, then exit")
+    ap.add_argument("--frame", metavar="M:SS", help="write the frame and close-up of any moment, print their paths")
+    ap.add_argument("--no-video", action="store_true", help="stop after the paste (tests)")
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):
         # Output goes down a pipe in the system code page; a folder name it can't encode
@@ -578,11 +537,22 @@ def main():
         except (AttributeError, ValueError):
             pass
     if args.download:
-        got = load_models()
+        got = load_models(download=True)
         print("READY", flush=True)
         sys.exit(0 if got else 1)  # nothing loaded = the download failed; the app says so
     rec = os.path.abspath(args.rec_dir)
+    import notes
+    if args.frame:
+        try:
+            out = notes.extra_frame(rec, args.frame)
+        except (ValueError, OSError) as e:
+            print(e, file=sys.stderr)
+            sys.exit(2)
+        for path in out:
+            print(path)
+        sys.exit(0 if out else 1)
     T = time.monotonic()
+    cfg = load_config()
 
     models = []
     if args.wait:
@@ -606,123 +576,58 @@ def main():
     meta_raw = meta
     meta, audio = apply_cuts(meta_raw, audio, kept)  # everything below is in the result's timeline
     stage(0.08, "Transcribing your voice")
-    with ThreadPoolExecutor(6) as ex:
-        # The video renders while the speech is transcribed; the two don't depend on each other.
-        video_job = ex.submit(make_preview, rec, meta_raw, audio, meta, kept)
 
-        # Transcript, as short timed phrases so speech lines up with frames
-        if audio is None or not len(audio):
-            words, model_used = [], "no audio"
-        else:
-            try:
-                words, model_used = transcribe_race(audio, models or load_models())
-            except Exception as e:  # no speech model (offline first run, blocked download): still deliver the video
-                print("transcription unavailable: %r" % e, file=sys.stderr)
-                words, model_used = [], "unavailable (the speech model didn't load)"
-        segments = phrases(words)
-        with open(os.path.join(rec, "transcript.txt"), "w", encoding="utf-8") as fh:
-            for s in segments:
-                fh.write("[%s] %s\n" % (fmt(s["start"]), s["text"]))
-        stage(0.55, "Picking the key moments")
+    # 1. Transcript, word-timed
+    vocab = vocabulary(cfg)
+    if audio is None or not len(audio):
+        words, model_used = [], "no audio"
+    else:
+        try:
+            words, model_used = transcribe_race(audio, models or load_models(), vocab)
+        except Exception as e:  # no speech model (offline first run, blocked download): still deliver the frames
+            print("transcription unavailable: %r" % e, file=sys.stderr)
+            words, model_used = [], "unavailable (the speech model didn't load)"
+    segments = phrases(words)
+    with open(os.path.join(rec, "transcript.txt"), "w", encoding="utf-8") as fh:
+        for s in segments:
+            fh.write("[%s] %s\n" % (fmt(s["start"]), s["text"]))
+    t_speech = time.monotonic() - T
+    stage(0.6, "Picking the key moments")
 
-        # Frames
-        chosen = choose_frames(meta["frames"], args.max_frames, pointing_times(words))
-        out_dir = os.path.join(rec, "frames")
-        shutil.rmtree(out_dir, ignore_errors=True)
-        os.makedirs(out_dir)
-        track = meta.get("track", [])
-        for i, f in enumerate(chosen, start=1):
-            f["out"] = "%02d_%s_%s.jpg" % (i, fmt(f["t"]).replace(":", "m") + "s", f["kind"])
-        list(ex.map(lambda f: annotate(os.path.join(rec, "frames_raw", f["file"]), f,
-                                       os.path.join(out_dir, f["out"]), trail_for(f, track, meta["monitors"])),
-                    chosen))
-        has_sheet = build_contact_sheet(rec, meta, chosen, os.path.join(rec, "preview.jpg"))
-        if not video_job.done():
-            stage(0.8, "Rendering the video")
-        has_video = video_job.result()
+    # 2. Notes and frames: this is what gets pasted
+    try:
+        n_img = int(cfg.get("paste_images", notes.PASTE_IMAGES))
+    except (TypeError, ValueError):
+        n_img = notes.PASTE_IMAGES
+    paste = notes.build(rec, meta, meta_raw, kept, words, ffmpeg_exe(), model_used, max_images=max(0, n_img),
+                        frame_cmd=frame_command(rec))
+    t_paste = time.monotonic() - T
+    print("PASTE %s" % json.dumps({"files": len(paste["files"]), "seconds": round(t_paste, 2)}), flush=True)
 
-    # Timeline: speech and frames merged by time
-    items = [("say", s["start"], s) for s in segments] + [("frame", f["t"], f) for f in chosen]
-    items.sort(key=lambda it: (it[1], 0 if it[0] == "say" else 1))
-
-    dur = meta["duration"]
-    full_text = " ".join(s["text"] for s in segments) or "(nothing said, or the mic picked up nothing)"
-    n_clicks = len(meta["clicks"])
-    lines = [
-        "# Screen recording, %s (%s long)" % (meta["started_at"].replace("T", " "), fmt(dur)),
-        "",
-        "The user recorded their screen while talking through something they want help with.",
-        "Read the transcript for what they want, then look at **every frame below** to see what they were",
-        "pointing at. Red rings mark a click, yellow rings mark where the cursor was, lime strokes are",
-        "marks they drew on the screen, and the orange",
-        "line is the path the cursor took over the 2 seconds before (circling or underlining = pointing).",
-        "\"Said\" lines sit next to the frames from the same moment, so \"this\" or \"here\" means the",
-        "cursor in the frame right after. Times are minutes:seconds from the start. Window titles come",
-        "from the app in front at that moment.",
-        "",
-        "- Clicks: %d, frames kept: %d of %d captured" % (n_clicks, len(chosen), len(meta["frames"])),
-        "- Transcription: %s, mic: %s" % (model_used, meta.get("mic", "?")),
-        "- Folder: `%s`" % rec,
-        "- Replay for the chat: %s" % (", ".join(
-            "`%s`" % os.path.join(rec, n) for n, ok in (("preview.mp4", has_video), ("preview.jpg", has_sheet)) if ok)
-            or "none built"),
-        "",
-        "## What they said",
-        "",
-    ]
-    lines += [full_text]
-    lines += ["", "## Timeline", ""]
-    for kind, t, obj in items:
-        if kind == "say":
-            lines.append("**[%s] Said:** %s" % (fmt(t), obj["text"]))
-        else:
-            win = obj.get("window") or "?"
-            lines.append("**[%s] %s** in \"%s\"" % (fmt(t), describe(obj), win))
-            lines.append("![%s](frames/%s)" % (obj["out"], obj["out"]))
-            lines.append("`%s`" % os.path.join(out_dir, obj["out"]))
-        lines.append("")
-    md = os.path.join(rec, "recording.md")
-    with open(md, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines))
-
-    # Portable notes for any chat app (ChatGPT, Claude...): no local paths, no tool names.
-    notes = [
-        "Screen recording, %s (%s long). Attached: preview.mp4 (my screen with my voice) and "
-        "preview.jpg (the key moments: each row is my whole screen next to a close-up around my "
-        "cursor; red rings are clicks, yellow rings show where my cursor was). Please look at the frames and help me with what I'm asking."
-        % (meta["started_at"].replace("T", " "), fmt(dur)),
-        "",
-        "What I said:",
-    ]
-    notes += ["[%s] %s" % (fmt(s["start"]), s["text"]) for s in segments] or ["(nothing said)"]
-    notes += ["", "What I did:"]
-    for f in chosen:
-        notes.append("[%s] %s in \"%s\"" % (fmt(f["t"]), describe(f), f.get("window") or "?"))
-    with open(os.path.join(rec, "notes.txt"), "w", encoding="utf-8") as fh:
-        fh.write("\n".join(notes) + "\n")
-
-    snippet = full_text if len(full_text) <= 500 else full_text[:500].rsplit(" ", 1)[0] + "..."
-    message = (
-        "I made a screen recording to show you what I mean (recording.md and the frames are in %s), "
-        "help me with it.\n\nWhat I said: \"%s\"" % (rec, snippet)
-    )
-    with open(os.path.join(rec, "message.txt"), "w", encoding="utf-8") as fh:
-        fh.write(message)
+    # 3. The video, after the paste: chats don't watch it, but it's there to replay (History, files)
+    has_video = False
+    if not args.no_video:
+        try:
+            has_video = make_preview(rec, meta_raw, audio, meta, kept)
+        except Exception as e:
+            print("preview video failed: %r" % e, file=sys.stderr)
+    t_video = time.monotonic() - T
 
     if args.drop_raw:
         shutil.rmtree(os.path.join(rec, "frames_raw"), ignore_errors=True)
     with open(os.path.join(rec, "result.json"), "w", encoding="utf-8") as fh:
         json.dump({"duration": meta["duration"], "kept": kept, "trim": edits.get("trim"),
-                   "video": bool(has_video)}, fh)
-    if not has_video:
-        # Nothing to paste: say so rather than report success with an old or missing video.
+                   "video": bool(has_video), "notes": paste["notes"], "frames": paste["frames"],
+                   "images": len(paste["images"]), "model": model_used,
+                   "seconds": {"speech": round(t_speech, 2), "paste": round(t_paste, 2), "video": round(t_video, 2)}},
+                  fh)
+    if not has_video and not args.no_video:
         print("no preview video could be built", file=sys.stderr)
-        sys.stderr.flush()
-        os._exit(3)
     stage(1.0, "Done in %.1fs" % (time.monotonic() - T))
-    print("DONE %s" % md, flush=True)
+    print("DONE %s" % os.path.join(rec, "review.md"), flush=True)
     # The losing transcription may still be running in a native thread; don't wait for it.
     sys.stdout.flush()
+    sys.stderr.flush()
     os._exit(0)
 
 

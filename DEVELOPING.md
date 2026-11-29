@@ -37,13 +37,19 @@ on a PC with an NVIDIA GPU and the `nvidia-*-cu12` CUDA wheels installed (not in
 ## How it fits together
 - Every hotkey, tray click and worker line goes through one queue handled on the Tk thread
   (`App._pump`). The pill and the drawing layer run their own window threads.
-- Recording: ffmpeg records every monitor (`ddagrab` on Windows, ScreenCaptureKit on a Mac) while
-  Python records the mic, clicks, cursor path and key frames. With no usable mic the recording
+- Recording: one ffmpeg per monitor (`ddagrab` on Windows; one shared ffmpeg dropped the second
+  monitor to 9-15 fps) or ScreenCaptureKit on a Mac, while Python records the mic, clicks, cursor
+  path and key frames. With no usable mic the recording
   carries on without sound.
 - Building: a worker process (started when recording starts, so the speech model loads while you
-  talk) cuts pauses and trims, renders `preview.mp4` following the cursor's monitor, transcribes,
-  picks frames and writes `recording.md`. The video is rendered to `preview.new.mp4` and swapped
-  in only on success. A build that says nothing for 15 minutes (longer for long recordings) is
+  talk) cuts pauses and trims, transcribes, then `notes.py` groups the words into notes, picks the
+  moments (pointing words, clicks, page changes, the cursor stopping; after Mahon's v2), renders a
+  full frame and a close-up of each and stars one per note. It prints `PASTE` and the app pastes
+  `notes.txt`, the text and the starred frames. Only then is `preview.mp4` rendered (to
+  `preview.new.mp4`, swapped in only on success).
+- Speech: large-v3-turbo on the GPU raced against small.en on the CPU. GPU = NVIDIA with cuBLAS
+  (the source venv's nvidia wheels, or `gpu_libs.py` fetching two DLLs for installed copies) or an
+  Apple Silicon Mac (`speech_mlx.py`). A build that says nothing for 15 minutes (longer for long recordings) is
   stopped.
 - Edits (trims) live in `edits.json`; the raw recording is never changed.
 

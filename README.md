@@ -3,8 +3,9 @@
 Point at your screen, say what's wrong, paste it into any AI chat.
 
 Press **Ctrl+Alt+H**, talk through a problem while you click around, press **Ctrl+Alt+H** again.
-A couple of seconds later the video is on your clipboard and you're back in the window you started
-from: press **Ctrl+V** in any chat (Claude, ChatGPT...). A soft ding plays when recording goes live.
+A few seconds later your notes and the key moments are on your clipboard and you're back in the
+window you started from: press **Ctrl+V** in any chat (Claude, ChatGPT...). A soft ding plays when
+recording goes live.
 
 Windows 10/11 (64-bit) and macOS 15+ (Apple Silicon).
 
@@ -23,7 +24,7 @@ prompts, the Mac "Open" prompt and how to uninstall.
 | pencil button on the pill | same as Ctrl+Alt+M: click to draw, click again to stop |
 | pause button on the pill | same as Ctrl+Alt+P: pause, and resume from the lime play arrow |
 | red stop button on the pill | same as Ctrl+Alt+H: finish the recording |
-| **Esc** | cancel and delete the recording, from any app, with no confirmation |
+| **Esc** twice | cancel and delete the recording, from any app. One Esc only shows "Esc again to scrap" for 2 seconds; on Windows the app you're in still gets it, so it can close a pop-up |
 
 On a Mac the shortcuts use Ctrl+Option instead of Ctrl+Alt, and you paste with Cmd+V.
 
@@ -45,8 +46,9 @@ No microphone? Lookhere still records the screen and says the recording has no v
 ## Menu
 Right-click the tray icon (Windows) or click the menu bar icon (Mac). Left-click on Windows starts
 or finishes a recording.
-- **History**: every recording with a thumbnail, length and first words. Play, Copy, Trim, Folder,
-  Delete (to the Recycle Bin / Bin). **Trim** shows the recording as a filmstrip with start and end
+- **History**: every recording with a thumbnail, length and first words. Play, Copy (the same
+  paste again), Trim, Folder, Delete (to the Recycle Bin / Bin). The video is made a few seconds
+  after the paste; until then Play opens the frames. **Trim** shows the recording as a filmstrip with start and end
   handles; saving rebuilds the recording and copies it. The raw recording is never changed, so a
   trim can be undone.
 - **Copy last recording again**
@@ -74,7 +76,12 @@ or finishes a recording.
      every 3 hours. The installer is downloaded only when you click Update. Turn it off with
      `"check_updates": false` in `config.json`.
   2. **Speech model**: downloaded once from Hugging Face on first run (about 460 MB). After that
-     it loads from disk with no network call.
+     it loads from disk with no network call. On a PC with an NVIDIA graphics card, Lookhere then
+     also fetches, once and in the background, NVIDIA's cuBLAS libraries from PyPI (about 530 MB,
+     checked against their published SHA-256) and the large voice model (about 1.6 GB), so speech
+     is transcribed on the graphics card, faster and more accurately. On an Apple Silicon Mac it
+     fetches the large model (about 1.6 GB) for the Mac's GPU. Until they're in, recordings use the
+     small model. Turn this off with `"gpu_speech": false` in `config.json`.
 - No telemetry, no accounts, no analytics.
 
 ## Where things are
@@ -84,7 +91,8 @@ or finishes a recording.
 | Speech model | `%USERPROFILE%\.cache\huggingface` | `~/.cache/huggingface` |
 
 - Each recording is a folder: the raw screen video per monitor (roughly 45 MB a minute per
-  monitor), the voice track, frames, `preview.mp4` (what gets pasted), `recording.md`, a transcript.
+  monitor), the voice track, `notes.txt` and `frames/` (what gets pasted), `review.md` (every note
+  with its frames), `preview.mp4` (the video, for replaying), a transcript.
 - **Recordings older than 30 days are deleted permanently at startup** (`keep_days` in
   `config.json`; raise it to keep them longer). There is no size cap and no maximum length, so a
   forgotten recording keeps growing until you stop it.
@@ -96,12 +104,22 @@ or finishes a recording.
 ## Settings file (`config.json`)
 Written by the Settings window; you can also edit it (quit Lookhere first): `hotkey`,
 `pause_hotkey`, `draw_hotkey`, `mic`, `theme`, `keep_days` (default 30), `check_updates`,
-`update_repo`, `video_encoder`, `periodic_every`, `change_threshold`, `recordings_dir`. Only the
+`update_repo`, `video_encoder`, `periodic_every`, `change_threshold`, `recordings_dir`,
+`vocabulary` (names and words the voice model should expect, e.g. `["DeGods", "Tulsi"]`),
+`paste_images` (frames attached to each paste, default 9), `gpu_speech`. Only the
 values you've changed are stored; a damaged file is ignored and the defaults are used.
 
 ## What an AI gets
-The pasted video is all most chats need. Next to it, `recording.md` holds the transcript plus a
-timeline of up to 36 frames with clicks ringed in red, for tools that read files.
+Chats can't watch a video, so Lookhere pastes what they can read:
+- **Your notes as text** (also attached as `notes.txt`, for chats that keep only the files from a
+  paste): what you said, in timed notes, each pointing to its picture.
+- **Up to 9 key moments as images**, one per note, each stamped with its time: a sharp close-up
+  where you said "this" or "here", or the whole screen your click or a new page showed. Red rings
+  are clicks, yellow rings your cursor.
+- For tools that open files (Claude Code, Codex): `review.md` lists every note with all its frames
+  (the whole screen and a close-up of each), and how to pull a frame from any other second:
+  `Lookhere.exe --worker "<recording folder>" --frame 1:23`.
+- The video (`preview.mp4`) is still made, a few seconds after the paste, for replaying from History.
 
 ## If something goes wrong
 - **"Couldn't build the recording"**: details are in `screen-explain.log` and `process-last.log`

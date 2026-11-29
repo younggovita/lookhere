@@ -85,13 +85,24 @@ def recycle(path):
     return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.fAnyOperationsAborted
 
 
+def finished(d):
+    """A recording that was built: its paste (0.4+) or its video (earlier versions)."""
+    return os.path.exists(os.path.join(d, "message.txt")) or os.path.exists(os.path.join(d, "preview.mp4"))
+
+
+def play_target(d):
+    """The video, or while it's still being made (it comes a few seconds after the paste), the frames."""
+    video = os.path.join(d, "preview.mp4")
+    return video if os.path.exists(video) else os.path.join(d, "frames")
+
+
 def list_recordings(root):
     out = []
     if not os.path.isdir(root):
         return out
     for name in sorted(os.listdir(root), reverse=True):
         d = os.path.join(root, name)
-        if not os.path.exists(os.path.join(d, "preview.mp4")):
+        if not finished(d):
             continue
         try:
             when = datetime.strptime(name, "%Y-%m-%d_%H%M%S")
@@ -389,7 +400,7 @@ class HistoryWindow:
             c.create_image(0, top, image=self._bg, anchor="nw")
             c.create_image(16, top + (H - 99) // 2, image=r["thumb"], anchor="nw")
             hit = c.create_rectangle(16, top + (H - 99) // 2, 192, top + (H - 99) // 2 + 99, outline="", width=0)
-            c.tag_bind(hit, "<Button-1>", lambda e, v=r["video"]: open_path(v))
+            c.tag_bind(hit, "<Button-1>", lambda e, d=r["dir"]: open_path(play_target(d)))
             x = 210
             c.create_text(x, top + 22, text=when_label(r["when"]), anchor="nw", fill=hexc(p["text"]),
                           font=tkfont(12, True))
@@ -398,13 +409,47 @@ class HistoryWindow:
             c.create_text(x, top + 48, text=r["said"] or "Nothing said", anchor="nw", width=W - x - 24,
                           fill=hexc(p["muted"]), font=tkfont(10))
             y = top + H - 18
-            x += self._button(x, y, "Play", "lime", lambda v=r["video"]: open_path(v), icon="play") + 6
+            x += self._button(x, y, "Play", "lime", lambda d=r["dir"]: open_path(play_target(d)), icon="play") + 6
             x += self._button(x, y, "Copy", "plain", lambda d=r["dir"]: self.app.copy_recording(d)) + 6
-            x += self._button(x, y, "Trim", "plain", lambda d=r["dir"]: TrimWindow(self, d)) + 6
+            x += self._button(x, y, "Trim", "plain", lambda d=r["dir"]: self._trim(d)) + 6
             x += self._button(x, y, "Folder", "plain", lambda d=r["dir"]: open_path(d)) + 6
             self._button(x, y, "Delete?" if r["armed"] else "Delete", "armed" if r["armed"] else "danger",
                          lambda r=r: self._delete(r), tag="del%d" % i)
         c.configure(scrollregion=(0, 0, W, 6 + len(self.recs) * (H + 12)))
+
+    def _trim(self, d):
+        if not os.path.exists(os.path.join(d, "preview.mp4")):  # trimming works on the video
+            if d in _rebuilding or d in getattr(self.app, "video_building", ()):
+                self.app.hud.show("error", "The video is still being made", "Trim it in a few seconds", hold=3)
+            else:  # never finished (Lookhere was closed while making it): make it now
+                self._make_video(d)
+            return
+        TrimWindow(self, d)
+
+    def _make_video(self, d):
+        app = self.app
+        _rebuilding.add(d)
+        app.hud.show("processing", "Making the video", "Then Trim it", progress=None)
+
+        def work():
+            ok = False
+            try:
+                p = subprocess.run(paths.worker_cmd(d), capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace", creationflags=paths.NO_WINDOW, timeout=1800)
+                ok = p.returncode == 0 and os.path.exists(os.path.join(d, "preview.mp4"))
+                if not ok:
+                    _log("making the video failed (%s): %s" % (p.returncode, (p.stderr or "")[-1500:]))
+            except Exception as e:
+                _log("making the video failed: %r" % e)
+            _rebuilding.discard(d)
+
+            def done():
+                app.hud.show("done" if ok else "error", "The video is ready" if ok else "Couldn't make the video",
+                             "Trim it now" if ok else "See screen-explain.log", hold=3)
+                if _win is not None:
+                    _win.refresh()
+            app.events.put(done)
+        threading.Thread(target=work, daemon=True).start()
 
     def _fit_minsize(self):
         """Stop the window going narrower than a card's button row (measured with the wider "Delete?")."""

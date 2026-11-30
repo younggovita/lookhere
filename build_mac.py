@@ -106,6 +106,7 @@ def build(version):
          # the large voice model on the Mac's GPU (speech_mlx.py)
          "--hidden-import", "speech_mlx", "--collect-all", "mlx", "--collect-all", "mlx_whisper",
          "--hidden-import", "mlx_whisper.transcribe", "--exclude-module", "gpu_libs",
+         "--exclude-module", "torch",  # only mlx_whisper.torch_whisper (model conversion) uses it: ~600 MB
          "--exclude-module", "nvidia", "--exclude-module", "PyInstaller", "--exclude-module", "imageio_ffmpeg",
          os.path.join(HERE, "screen_explain.py")])
     app = os.path.join(WORK, "app", "Lookhere.app")

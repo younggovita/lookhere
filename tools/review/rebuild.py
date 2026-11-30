@@ -1,6 +1,7 @@
 """Rebuild a COPY of a recording with the current worker and print the paste summary.
 
     venv\\Scripts\\python.exe -I tools\\review\\rebuild.py <recording> <scratch_dir> [variant ...] [--video]
+    venv/bin/python -I tools/review/rebuild.py <recording> <scratch_dir> ...   (Mac)
 
 The source folder is only read. The copy goes to <scratch_dir>\\<variant-name> (replaced if there).
 Variants (edge cases), combinable:
@@ -82,7 +83,8 @@ def main():
     copy(src, dst)
     apply(dst, variants)
     code = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--app=")), APP)  # old_app.py copy
-    cmd = [os.path.join(APP, "venv", "Scripts", "python.exe"), "-I", os.path.join(code, "process.py"), dst]
+    py = os.path.join(APP, "venv", "Scripts", "python.exe") if os.name == "nt" else os.path.join(APP, "venv", "bin", "python")
+    cmd = [py, "-I", os.path.join(code, "process.py"), dst]
     if not video:
         cmd.append("--no-video")
     T = time.monotonic()

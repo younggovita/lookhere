@@ -135,6 +135,11 @@ Chats can't watch a video, so Lookhere pastes what they can read:
 ## Running from source, building, releasing
 See [DEVELOPING.md](DEVELOPING.md).
 
+## Credits
+- **Mahon** ([pastagotsauce](https://github.com/pastagotsauce)): his Lookhere v2 is where 0.4's paste comes
+  from (timed notes plus a few key frames instead of a video), along with grouping speech into notes
+  around page changes and running Whisper large-v3-turbo on a Mac's GPU with MLX.
+
 ## Licence
 Lookhere's own code is MIT ([LICENSE](LICENSE)). The installers bundle third-party software under
 its own licences, including FFmpeg (GPL v3): every notice and licence text ships with the app

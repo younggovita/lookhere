@@ -20,6 +20,16 @@ For the independent reviewer that checks Lookhere before Morgan sees it. Use the
 - `rebuild.py <recording> <scratch_dir> [variants] [--video]`: copies a recording (minus its outputs),
   applies edge-case variants (`nomic noclicks novideo onemon trim pauses dropraw`), runs process.py
   and prints the paste (message.txt), the attached files and result.json timings.
+- `old_app.py <rev> <dest>` + `rebuild.py ... --app=<dest>`: build the same copy with an OLDER revision's
+  code (git show, read-only) to diff message.txt/review.md and cmp attached images before vs after a fix.
+- `draw_cases.py <scratch> [--app=<dir>]`: pencil edge cases on copies of the 30 Nov pencil test
+  (2026-11-30_201347, draws at 18.31/21.2 on monitor 2) and 2026-11-30_201447 (silent): silent draw,
+  draws in two notes, one burst spanning two notes, cursor on the other monitor, draw raw frame missing.
+  Prints the star per note; open the frames to see whether lime marks show.
+- Hash a recording from inside its folder (`cd <rec> && find . ...`); hashing from the app folder gives a
+  different (path-dependent) value. 201347 = 0d77055e... and 201447 = 22d2c867... when hashed as
+  `find recordings/<name> -type f -exec sha1sum {} + | sort -k2 | sha1sum` from the app folder.
+- Python run with `-I` ignores PYTHONIOENCODING: helpers call `sys.stdout.reconfigure(encoding="utf-8")`.
 - Pull any moment from a copy: `venv\Scripts\python.exe -I process.py <copy> --frame M:SS`
   (exit 2 = bad or out-of-range time).
 
@@ -49,3 +59,12 @@ For the independent reviewer that checks Lookhere before Morgan sees it. Use the
   its note's end (2:34 sits on the [2:18] note and is listed out of order in review.md before 2:30); two
   notes can star the same moment (0:53 twice, one attached). Variants all exit 0. Selftest must run
   WITHOUT -I (with -I it can't import paths).
+- 2026-11-30 (pencil fix 8211eba): Morgan's pencil test rebuilt: note 2 now stars 0:21 (last draw frame),
+  both lime marks (Claude underline + arrow at "7-12 s ... reaches the app") visible, no ring; legend adds
+  "Lime marks = ..." only when a draw image is attached; 1-image grammar fixed. Reference recording
+  byte-identical to the pre-fix code (all 9 images cmp-equal, message.txt same). Leftovers: the draw
+  frame is looked up on the CURSOR's monitor (track sample, ~0.5 s apart), not the draw frame's own
+  monitor, so a cursor on the other screen at that moment gives an image without the marks yet labelled
+  "marks drawn on screen"; one burst (gaps < 4 s) spanning two notes stars only the later note; the
+  _zoom close-up centres on the cursor and can miss earlier marks (review.md only, not pasted).
+  Selftest ok. Silent paste still opens "I talked through what I want" (pre-existing).

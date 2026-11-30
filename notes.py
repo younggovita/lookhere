@@ -162,11 +162,15 @@ def _spread(cands, chosen, slots, min_gap):
             chosen.append(c)
 
 
-def draw_moments(frames, gap=4.0):
-    """Frames captured right after a pen stroke, one per burst of drawing: the last, which shows
-    every mark of that burst (marks stay on screen while drawing is on)."""
-    ts = sorted(f["t"] for f in frames if f.get("kind") == "draw")
-    return [t for i, t in enumerate(ts) if i + 1 == len(ts) or ts[i + 1] - t > gap]
+def draw_moments(frames):
+    """(time, monitor) of every frame captured right after a pen stroke."""
+    return sorted((f["t"], f["monitor"]) for f in frames if f.get("kind") == "draw")
+
+
+def last_of_bursts(draws, gap=4.0):
+    """One per burst of drawing: its last frame shows every mark of that burst (marks stay on
+    screen while drawing is on)."""
+    return [d for i, d in enumerate(draws) if i + 1 == len(draws) or draws[i + 1][0] - d[0] > gap]
 
 
 def note_anchors(lo, hi, note, clicks, rests, changes=(), draws=()):
@@ -179,7 +183,8 @@ def note_anchors(lo, hi, note, clicks, rests, changes=(), draws=()):
               "strong": word_key(w) in STRONG_POINTING}
              for i, w in enumerate(ws) if word_key(w) in POINTING and lo <= w["start"] + 0.3 < hi
              and not (word_key(w) in ("here", "there") and i + 1 < len(ws) and word_key(ws[i + 1]) in NOT_POINTING_AFTER)]
-    chosen = [{"t": t, "kind": "draw", "label": "marks drawn on screen"} for t in draws if lo <= t < hi][-2:]
+    chosen = [{"t": t, "kind": "draw", "label": "marks drawn on screen", "monitor": m}
+              for t, m in last_of_bursts([d for d in draws if lo <= d[0] < hi])][-2:]
     _spread([w for w in words if w["strong"]][:2], chosen, slots, 1.5)  # "this"/"here": what they point at
     for w in [c for c in changes if lo <= c["last_t"] + 1.0 < hi][:2]:
         if len(chosen) < slots:
@@ -399,6 +404,8 @@ class Sources:
         click = anchor.get("click")
         pos = (click["x"], click["y"]) if click else cursor_at(meta.get("track", []), anchor["t"])
         mon = monitor_at(mons, *pos) if pos else (meta["frames"][0]["monitor"] if meta["frames"] else 1)
+        if anchor.get("monitor") is not None:  # marks drawn: the screen they were drawn on, wherever the cursor went
+            mon = anchor["monitor"]
         frames = [f for f in meta["frames"] if f["monitor"] == mon]
         if click:  # the frame captured at that very click
             near = [f for f in frames if f["kind"] == "click" and abs(f["t"] - anchor["t"]) < 0.3]

@@ -12,6 +12,7 @@ Variants (edge cases), combinable:
   pauses     pretend 30-40 s and 90-95 s were paused
   dropraw    delete frames_raw (as --drop-raw does)
 By default the worker runs with --no-video (fast); --video builds preview.mp4 too.
+--app=<dir> runs process.py from an old_app.py copy (older revision) instead of the live code.
 Prints: exit code, PASTE seconds, every note line of message.txt, the attached files, result.json timings.
 """
 import json
@@ -80,7 +81,8 @@ def main():
     dst = os.path.join(scratch, "-".join(sorted(variants)) or "plain")
     copy(src, dst)
     apply(dst, variants)
-    cmd = [os.path.join(APP, "venv", "Scripts", "python.exe"), "-I", os.path.join(APP, "process.py"), dst]
+    code = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--app=")), APP)  # old_app.py copy
+    cmd = [os.path.join(APP, "venv", "Scripts", "python.exe"), "-I", os.path.join(code, "process.py"), dst]
     if not video:
         cmd.append("--no-video")
     T = time.monotonic()

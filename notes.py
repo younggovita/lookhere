@@ -162,9 +162,16 @@ def _spread(cands, chosen, slots, min_gap):
             chosen.append(c)
 
 
-def note_anchors(lo, hi, note, clicks, rests, changes=()):
-    """The moments worth a frame in [lo, hi): page changes, clicks, pointing words, the cursor
-    stopping; then fill any stretch over MAX_GAP s with nothing."""
+def draw_moments(frames, gap=4.0):
+    """Frames captured right after a pen stroke, one per burst of drawing: the last, which shows
+    every mark of that burst (marks stay on screen while drawing is on)."""
+    ts = sorted(f["t"] for f in frames if f.get("kind") == "draw")
+    return [t for i, t in enumerate(ts) if i + 1 == len(ts) or ts[i + 1] - t > gap]
+
+
+def note_anchors(lo, hi, note, clicks, rests, changes=(), draws=()):
+    """The moments worth a frame in [lo, hi): marks drawn on screen, page changes, clicks, pointing
+    words, the cursor stopping; then fill any stretch over MAX_GAP s with nothing."""
     span = (note["end"] - note["start"]) if note else (hi - lo)
     slots = int(min(6, max(3, np.ceil(span / 6.0))))
     ws = note["words"] if note else []
@@ -172,7 +179,7 @@ def note_anchors(lo, hi, note, clicks, rests, changes=()):
               "strong": word_key(w) in STRONG_POINTING}
              for i, w in enumerate(ws) if word_key(w) in POINTING and lo <= w["start"] + 0.3 < hi
              and not (word_key(w) in ("here", "there") and i + 1 < len(ws) and word_key(ws[i + 1]) in NOT_POINTING_AFTER)]
-    chosen = []
+    chosen = [{"t": t, "kind": "draw", "label": "marks drawn on screen"} for t in draws if lo <= t < hi][-2:]
     _spread([w for w in words if w["strong"]][:2], chosen, slots, 1.5)  # "this"/"here": what they point at
     for w in [c for c in changes if lo <= c["last_t"] + 1.0 < hi][:2]:
         if len(chosen) < slots:
@@ -192,7 +199,7 @@ def note_anchors(lo, hi, note, clicks, rests, changes=()):
     if not chosen:
         mid = (note["start"] + note["end"]) / 2 if note else (lo + hi) / 2
         chosen.append({"t": mid, "kind": "mid", "label": "meanwhile"})
-    rank = {"word": 0, "click": 1, "page": 2, "rest": 3, "mid": 4}
+    rank = {"draw": -1, "word": 0, "click": 1, "page": 2, "rest": 3, "mid": 4}
     out = []
     for c in sorted(chosen, key=lambda a: a["t"]):
         if out and c["t"] - out[-1]["t"] < 0.6:  # the same moment twice: keep the more telling one
@@ -247,7 +254,10 @@ def click_label(c):
 
 def key_rank(a):
     """Lower = more telling as the one frame to look at for a note: where they said "this"/"here",
-    then what they clicked or the page they opened. Back/forward buttons say little on their own."""
+    then what they clicked or the page they opened. Back/forward buttons say little on their own.
+    Marks they drew on screen beat everything: the most deliberate pointing there is."""
+    if a["kind"] == "draw":
+        return -1
     if a["kind"] == "word" and a.get("strong"):
         return 0
     if a["kind"] == "click" and a.get("nav"):
@@ -302,7 +312,10 @@ def font(size, bold=False):
 
 
 def mark(img, x, y, kind, trail=(), s=None):
-    """Draw the cursor path, then a red ring with ticks for a click or a yellow ring for the cursor."""
+    """Draw the cursor path, then a red ring with ticks for a click or a yellow ring for the cursor.
+    kind "none": nothing (a frame of marks they drew: a ring would cover them)."""
+    if kind == "none":
+        return img
     d = ImageDraw.Draw(img)
     s = s or max(1.0, img.width / 1600)
     if len(trail) >= 2:
@@ -458,7 +471,7 @@ def render(src, anchor, n, out_dir, track, monitors):
     if got is None:
         return None
     img, cx, cy, mon, k = got
-    kind = "click" if anchor["kind"] == "click" else "cursor"
+    kind = {"click": "click", "draw": "none"}.get(anchor["kind"], "cursor")
     s = max(1.0, img.width / 1600)
     mark(img, cx, cy, kind, trail_in(track, anchor["t"], mon, monitors, k), s)
     zw, zh = ZOOM
@@ -490,9 +503,10 @@ def build(rec, meta, raw_meta, kept, words, exe, model_used, max_images=PASTE_IM
     changes = page_changes(windows)
     notes = group_notes(words, changes)
     rests = rest_times(track)
+    draws = draw_moments(meta["frames"])
     entries = build_entries(notes, meta["clicks"], changes, rests, duration)
     for en in entries:
-        en["anchors"] = note_anchors(en["lo"], en["hi"], en["note"], meta["clicks"], rests, changes)
+        en["anchors"] = note_anchors(en["lo"], en["hi"], en["note"], meta["clicks"], rests, changes, draws)
     # One star per spoken note: where they pointed, or what their click opened. Chosen before
     # rendering, since following a click adds a moment: the page it opened (the clicked thumbnail
     # itself is small and half hidden by the click ring). The whole screen is what gets pasted; a
@@ -501,7 +515,7 @@ def build(rec, meta, raw_meta, kept, words, exe, model_used, max_images=PASTE_IM
     for en in entries:
         if en["kind"] != "note" or not en["anchors"]:
             continue
-        best = min(en["anchors"], key=lambda a: (key_rank(a), a["t"]))
+        best = min(en["anchors"], key=lambda a: (key_rank(a), -a["t"] if a["kind"] == "draw" else a["t"]))
         click = best.get("click") if best["kind"] == "click" and not best.get("nav") else None
         if best["kind"] == "word":  # "something like this" and then a click: what they opened is what they meant
             soon = [c for c in meta["clicks"] if c.get("button") not in ("x1", "x2")
@@ -579,10 +593,12 @@ def paste_text(entries, when, duration, n_attached, n_stars, review, video, wind
         % (when, fmt(duration)),
     ]
     if n_attached:
-        lines.append("The %d attached image%s are the key moments, each stamped with its time in the corner. "
-                     "Red ring = a click, yellow ring = my cursor, orange line = where my cursor just moved. "
-                     "\"This\" or \"here\" means where my cursor is. Read every note, then look at its image."
-                     % (n_attached, "" if n_attached == 1 else "s"))
+        drew = any(a["kind"] == "draw" and a.get("attached") for en in entries for a in en["anchors"])
+        lines.append(("The attached image is the key moment, stamped with its time in the corner. " if n_attached == 1 else
+                      "The %d attached images are the key moments, each stamped with its time in the corner. " % n_attached)
+                     + "Red ring = a click, yellow ring = my cursor, orange line = where my cursor just moved. "
+                     + ("Lime marks = what I drew on screen to point things out. " if drew else "") +
+                     "\"This\" or \"here\" means where my cursor is. Read every note, then look at its image.")
     lines.append("")
     for en in entries:
         star = next((a for a in en["anchors"] if a.get("attached")), None)

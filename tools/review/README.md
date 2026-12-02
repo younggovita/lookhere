@@ -80,3 +80,11 @@ For the independent reviewer that checks Lookhere before Morgan sees it. Use the
   worker; the real Carbon Esc hotkey press is unverified (no key injection) and it swallows Esc system-wide while
   recording. Reference/pencil recordings (135649, 201347, 201447) are not on the Mac: draw_cases not run.
   dmg not stapled (Gatekeeper checks online). Recording hash unchanged (ec78fc8a from inside the folder).
+- 2026-12-03 (Mac 0.4.0 re-check, 711e1e8, dmg 828f7401): real speech now uses large-v3-turbo on the Mac's GPU in
+  every run: built worker (--wait + go) 211145 x2 paste 11.0/10.5 s, 211538 (0:32) x2 paste 4.2/4.0 s; source the
+  same (10.5 s, 4.2 s; rebuild.py no-wait 12.2 s). Cost: 211145 paste 6.7 s -> ~10.5 s. Worker peak RSS 0.95-1.99 GB,
+  free memory low 21-33%. Race stubs (drive/stub scripts were in /private/tmp, deleted): GPU err first, CPU err first,
+  both err (raises), busy GPU (CPU at 3x its time), CPU-only and CUDA paths all correct; CUDA/CPU-only behave as
+  46a4e42. With a pinned GPU the paste waits up to 3x small.en's time and the MLX thread keeps running during the video
+  (stub-only, no real busy-GPU test). Selftest from dmg copy ok=true (notarized, accepted). Clipboard: 4 file URLs +
+  text == message.txt, restored. Recording hashes unchanged (211145 ec78fc8a, 211538 95c78fb5, from inside the folder).

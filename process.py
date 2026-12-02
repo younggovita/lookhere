@@ -145,12 +145,27 @@ def transcribe_race(audio, models, vocab=VOCAB):
 
     for model, idx in models:
         threading.Thread(target=run, args=(model, idx), daemon=True).start()
-    err = None
-    for _ in models:
-        kind, val = results.get()
-        if kind == "ok":
+    # On a Mac (M1, 8 GB) the large model takes 1.5-2.5x as long as small.en even with the GPU free
+    # (1:07 of speech: 9.5-10.6 s vs 6.1-6.6 s side by side), so a plain race never used it. Wait for
+    # it until 3x the CPU model's time; past that the GPU is busy elsewhere, so take small.en.
+    metal = any(MODELS[idx][1] == "metal" for _, idx in models)
+    t0, err, early = time.monotonic(), None, None
+    for left in range(len(models), 0, -1):
+        try:
+            kind, val = results.get(timeout=None if early is None else
+                                    max(0.0, 3 * early[1] - (time.monotonic() - t0)))
+        except queue.Empty:
+            return early[0]
+        if kind != "ok":
+            err = val
+            if early is not None and left == 1:
+                return early[0]
+            continue
+        if not metal or val[1].endswith("Mac's GPU") or left == 1:
             return val
-        err = val
+        early = (val, time.monotonic() - t0)
+    if early is not None:
+        return early[0]
     raise err
 
 

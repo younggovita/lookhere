@@ -68,3 +68,15 @@ For the independent reviewer that checks Lookhere before Morgan sees it. Use the
   "marks drawn on screen"; one burst (gaps < 4 s) spanning two notes stars only the later note; the
   _zoom close-up centres on the cursor and can miss earlier marks (review.md only, not pasted).
   Selftest ok. Silent paste still opens "I talked through what I want" (pre-existing).
+- 2026-12-03 (Mac 0.4.0 review, M1 8 GB, dmg 66695b8d): built-app selftest from a dmg copy ok=true (video_live,
+  1 frame, paste 1.87 s, preview.mp4 1.3 MB, build 8.2 s). Its "large-v3-turbo on the Mac's GPU" line is NOT proof
+  MLX ran: the take is silent and MLX's VAD returns [] instantly. On real speech (2026-10-30_211145, 1:07, run
+  with --wait + go like the app, source AND built worker) small.en on CPU wins the race every time: MLX alone
+  9-10 s vs small.en 4.1 s for 67 s audio, so the Mac paste never uses large-v3-turbo on this machine, yet the
+  worker still holds it (built worker peak RSS 1.77 GB, free memory fell to 18%). Paste 6.7 s, video done 22.7 s
+  (after the paste, h264 1920x1080 67.7 s). Clipboard (mac.set_clipboard via _to_clipboard steps): 5 file URLs
+  (notes.txt + 4 jpg, all exist) + text == message.txt; saved/restored. Pencil: 3 draw-starred images show the
+  lime marks, legend added. Esc twice: _handle stub + real Recorder/Worker cancel delete the folder and exit the
+  worker; the real Carbon Esc hotkey press is unverified (no key injection) and it swallows Esc system-wide while
+  recording. Reference/pencil recordings (135649, 201347, 201447) are not on the Mac: draw_cases not run.
+  dmg not stapled (Gatekeeper checks online). Recording hash unchanged (ec78fc8a from inside the folder).

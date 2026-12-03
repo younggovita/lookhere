@@ -46,7 +46,7 @@ def check_publishable(bump):
     builds HEAD. So the version bump and every change must be committed and pushed first."""
     if bump:
         sys.exit("--bump with --publish: bump VERSION, commit and push it, then run --publish without --bump")
-    dirty = git("status", "--porcelain", "--untracked-files=no").stdout.strip()
+    dirty = git("status", "--porcelain").stdout.strip()
     if dirty:
         sys.exit("--publish needs every change committed and pushed first:\n" + dirty)
     git("fetch", "-q", "origin")
@@ -164,6 +164,8 @@ def publish(files, version, notes):
         run(["gh", "release", "upload", tag, *upload, "--repo", repo, "--clobber"])
         body = json.loads(found.stdout).get("body") or ""
         if notes and notes.strip() != body.strip() and not mac:  # the Windows notes are the release notes
+            if MAC_NOTES in body and MAC_NOTES not in notes:  # the Mac uploaded first: keep its install line
+                notes = notes.strip() + "\n\n" + MAC_NOTES
             run(["gh", "release", "edit", tag, "--repo", repo, "--notes", notes])
             body = notes
         if mac and MAC_NOTES not in body:

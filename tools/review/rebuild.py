@@ -25,6 +25,13 @@ import subprocess
 import sys
 import time
 
+# -I ignores PYTHONIOENCODING: without this a non-English folder name crashes the PRINT (cp1252), not the app.
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="backslashreplace")
+    except (AttributeError, ValueError):
+        pass
+
 APP = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUTPUTS = {"notes.txt", "message.txt", "paste.json", "result.json", "review.md", "recording.md",
            "transcript.txt", "preview.mp4", "preview.jpg", "preview.new.mp4", "frames"}

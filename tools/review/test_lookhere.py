@@ -202,9 +202,16 @@ class Clipboard(Tmp):
                 k32.GlobalUnlock(h)
         finally:
             u32.CloseClipboard()
+        # The holder must open the clipboard WITH a window, as real apps do: OpenClipboard(NULL) in
+        # another process does not block a second opener (measured 2026-12-04), so it proved nothing.
         holder = subprocess.Popen([sys.executable, "-I", "-c",
-                                   "import ctypes, time; u = ctypes.windll.user32; "
-                                   "assert u.OpenClipboard(None); print('held', flush=True); time.sleep(30)"],
+                                   "import ctypes, ctypes.wintypes as wt, time; u = ctypes.windll.user32; "
+                                   "u.CreateWindowExW.restype = wt.HWND; "
+                                   "u.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, "
+                                   "ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]; "
+                                   "h = u.CreateWindowExW(0, 'STATIC', 'x', 0, 0, 0, 0, 0, wt.HWND(-3), None, None, None); "
+                                   "u.OpenClipboard.argtypes = [wt.HWND]; "
+                                   "assert h and u.OpenClipboard(h); print('held', flush=True); time.sleep(30)"],
                                   stdout=subprocess.PIPE, text=True)
         try:
             self.assertEqual(holder.stdout.readline().strip(), "held")
@@ -440,7 +447,7 @@ class LongRecordingMemory(Tmp):
         per_minute = peak / self.MINUTES_MEASURED
         projected = per_minute * 60 * self.HOURS / 1e9
         self.assertLess(projected, self.MAX_GB,
-                        "mono_audio peaks at %.0f MB for %d min stereo 48 kHz, projecting to %.1f GB for %d h (limit %.0f GB)"
+                        "mono_audio peaks at %.0f MB for %d min stereo 48 kHz, projecting to %.1f GB for %d h (limit %.1f GB)"
                         % (peak / 1e6, self.MINUTES_MEASURED, projected, self.HOURS, self.MAX_GB))
 
 

@@ -133,3 +133,10 @@ without saving and restoring (the live-clipboard test is the only one that may).
   other than Morgan's the 1:12 border pin page is swapped for a 1:36 frame (vocabulary-sensitive anchoring).
   INSTALL.txt still says Lookhere only goes online for updates and the speech model (NVIDIA PCs also fetch ~530 MB
   from PyPI + ~1.6 GB model, silently). Mac update path and the installer wizard screens not checked.
+- 2026-12-04 (Windows 1.0.0 review, worktree 0c8b875): two kit bugs fixed. rebuild.py now reconfigures stdout to
+  utf-8 (under -I a non-English folder name crashed rebuild.py's own print, not the app; the app's worker already
+  backslash-escapes). The live-clipboard test's holder now opens the clipboard WITH a window: OpenClipboard(NULL) in
+  another process does not block a second opener, so the old test failed falsely; with a window, set_clipboard returns
+  False in <5 s. Real app finding: process.mono_audio peaks ~108 MB per minute of 48 kHz stereo (19 GB projected
+  for 3 h, ~6.5 GB for 1 h) and is not inside a try, so a MemoryError fails the whole build (recording folder kept).
+  Everything else in check.py passes, incl. a worker run from a non-English APP folder with --video and nomic.

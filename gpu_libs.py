@@ -145,7 +145,9 @@ def _lock():
                 with open(path, encoding="ascii", errors="replace") as fh:
                     owner = fh.read().strip()
                 # stale: over 3 hours old, or its Lookhere has quit (closed, or replaced by an update)
-                if time.time() - os.path.getmtime(path) > LOCK_STALE_SECONDS or not _alive(owner):
+                age = time.time() - os.path.getmtime(path)
+                # stale too: empty for over a minute (it quit between creating the lock and writing its id)
+                if age > LOCK_STALE_SECONDS or not _alive(owner) or (not owner and age > 60):
                     os.remove(path)
                     continue
             except OSError:

@@ -10,12 +10,15 @@ that is deleted at the end.
 Steps
   1. compile      every .py in the app compiles
   2. unit tests   tools/review/test_*.py (grouping, paste text, clipboard payload, no-mic recorder,
-                  damaged config.json, old-recording cleanup, long-recording memory)
+                  damaged config.json, old-recording cleanup, long-recording memory, speech in pieces)
   3. smoke        process.py (the real worker, speech model and all) on COPIES of a saved recording:
                   plain, no mic, no clicks, no screen video, one monitor, trimmed, paused,
                   and plain again from a folder with a non-English, spaced name.
                   Each must exit 0, write paste.json with notes.txt + at most 9 images that exist, and the
                   source recording must be byte-identical afterwards. --quick skips this step.
+  4. speech in pieces  the REAL speech model on the reference recording's voice: cut into ~20 s pieces it gives
+                  the same words as one pass (>= 94% identical, not more than 6% of the words moved by over 1 s: Whisper stretches a word's start over the pause before it, and where it does moves with the window), and a 30 min track
+                  (the recording repeated, in memory only) grows memory by under 1 GB. --quick skips this too.
 The reference recording is recordings\\2026-11-13_135649 (found in the app folder, or the main checkout
 when run from a git worktree); pass --recording for another.
 
@@ -27,6 +30,7 @@ NOT part of this script: run it by hand only when Morgan has allowed it.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -143,6 +147,50 @@ def step_smoke(rec_arg):
     say("source recording untouched", tree_hash(rec) == before, "hash %s" % before)
 
 
+def bench(args, timeout=1800):
+    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "speech_bench.py"), *args], cwd=APP,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    return json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else r.stderr[-400:]
+
+
+def step_speech_pieces(rec_arg):
+    """The speech step on the REAL speech model: cut into pieces it gives the same words, and a long
+    track costs flat memory. Reads the reference recording, writes only to a temp folder."""
+    rec = find_recording(rec_arg)
+    if not rec or not os.path.exists(os.path.join(rec, "audio.wav")):
+        say("speech in pieces", False, "reference recording %s with audio not found" % REF)
+        return
+    large = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r); import paths; sys.exit(0 if paths.GPU_SPEECH else 1)" % APP],
+                           cwd=APP, capture_output=True).returncode == 0
+    model, tmp = ("large" if large else "small"), tempfile.mkdtemp(prefix="lookhere-pieces-")
+    try:
+        whole, cut = os.path.join(tmp, "whole.json"), os.path.join(tmp, "cut.json")
+        a = bench(["--wav", rec, "--model", model, "--chunk", "0", "--words", whole])
+        b = bench(["--wav", rec, "--model", model, "--chunk", "20", "--words", cut])
+        if isinstance(a, str) or isinstance(b, str):
+            say("speech in pieces: same words", False, "bench failed: %s" % (a if isinstance(a, str) else b))
+        else:
+            out = subprocess.run([sys.executable, "-I", os.path.join(HERE, "compare_words.py"), whole, cut, "--show", "0"],
+                                 cwd=APP, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+            m = re.search(r"\(([\d.]+)% of before\)", out)
+            moved = re.search(r">1 s: (\d+)", out)
+            pct = float(m.group(1)) if m else 0.0
+            n_moved = int(moved.group(1)) if moved else 99
+            say("speech in pieces: same words (%d pieces of ~20 s vs one)" % b["pieces"],
+                b["pieces"] > 5 and pct >= 94.0 and n_moved <= 0.06 * a["words"],
+                "%.1f%% of the words identical (model %s), %d moved more than 1 s; %s" % (pct, model, n_moved, " ".join(out.splitlines()[:1])[:90]))
+        mem = bench(["--wav", rec, "--model", model, "--repeat", "8" if large else "4"])
+        if isinstance(mem, str):
+            say("speech in pieces: memory", False, "bench failed: %s" % mem)
+        else:
+            say("speech in pieces: memory flat on a long track (%.0f min)" % mem["audio_min"],
+                mem["pieces"] >= 3 and mem["growth_mb"] < 1000,
+                "transcribing a %.0f min track grew memory by %d MB in %d pieces (before pieces: ~%d MB; limit 1000)"
+                % (mem["audio_min"], mem["growth_mb"], mem["pieces"], 560 + 52 * mem["audio_min"]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     quick = "--quick" in sys.argv
     rec_arg = next((sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == "--recording"), None)
@@ -150,6 +198,7 @@ def main():
     step_tests()
     if not quick:
         step_smoke(rec_arg)
+        step_speech_pieces(rec_arg)
     bad = [n for n, ok, _ in results if not ok]
     print("\n%s: %d checks, %d failed%s" % ("FAIL" if bad else "PASS", len(results), len(bad),
                                            " (" + ", ".join(bad) + ")" if bad else ""))

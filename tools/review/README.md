@@ -53,6 +53,13 @@ without saving and restoring (the live-clipboard test is the only one that may).
   `venv\Scripts\pythonw.exe screen_explain.py` (cwd = app). Startup\Lookhere.lnk is Morgan's own: leave it.
 - Update path test: `Lookhere.exe --update` runs the same updater.latest/download/install as the
   "Update to" menu item; the installer's taskkill ends that process too (exit code comes back empty).
+- `speech_bench.py --wav <audio.wav | recording dir> --model large|small [--app <dir>] [--chunk S] [--repeat N] [--words out.json]`:
+  the speech step alone in a fresh process: seconds, memory growth while transcribing (working set sampled every 20 ms;
+  the model-load peak is reported separately), pieces, words. `--app` + `old_app.py` = a true before/after;
+  `--repeat N` plays the voice N times back to back in memory (a 3 h track from 11 min of recordings: N=16).
+  `compare_words.py <before.json> <after.json>` = word-level diff, aligned window by window in time (a repeated
+  recording can't match the wrong repeat), plus how many matched words moved >1 s. check.py runs both on the
+  reference recording (step 4, real speech model).
 - Pull any moment from a copy: `venv\Scripts\python.exe -I process.py <copy> --frame M:SS`
   (exit 2 = bad or out-of-range time).
 

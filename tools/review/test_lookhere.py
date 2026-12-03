@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 
 APP = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -502,6 +503,173 @@ class LongRecordingMemory(Tmp):
                         "mono_audio peaks at %.0f MB (%d min) and %.0f MB (%d min) of 48 kHz stereo: %.0f MB per minute, "
                         "projecting to %.1f GB for %d h (limit %.1f GB)"
                         % (p1 / 1e6, self.SHORT, p2 / 1e6, self.LONG, slope / 1e6, projected, self.HOURS, self.MAX_GB))
+
+
+class SpeechInPieces(unittest.TestCase):
+    """process.transcribe: a long voice track goes through the speech model in pieces. Joined, the
+    words must equal what one pass over the whole track gives: none lost, none doubled, times right.
+    A stand-in model "hears" a word wherever the signal is loud (found sample by sample, so where a
+    piece starts can't change what it hears), which lets this run without the real speech model."""
+    SR = 16000
+
+    @staticmethod
+    def track(seed, seconds, word=0.4, gap=0.6, long_pause_every=7, long_pause=1.2):
+        """Noise bursts (words) separated by gaps; every few words a longer pause."""
+        import numpy as np
+        rng = np.random.default_rng(seed)
+        sr, parts, t, k = SpeechInPieces.SR, [], 0.0, 0
+        while t < seconds:
+            n = int(word * sr * (0.6 + 0.8 * rng.random()))
+            parts.append((rng.standard_normal(n) * 0.2).astype("float32"))
+            k += 1
+            g = long_pause if k % long_pause_every == 0 else gap
+            m = int(g * sr)
+            parts.append((rng.standard_normal(m) * 0.0005).astype("float32"))  # room noise
+            t += (n + m) / sr
+        return np.concatenate(parts)
+
+    class Heard:
+        """A model with the faster-whisper interface that returns one word per loud burst."""
+        def __init__(self, calls=None):
+            self.calls = calls if calls is not None else []
+
+        def transcribe(self, audio, **kw):
+            import numpy as np
+            self.calls.append(len(audio))
+            loud = np.flatnonzero(np.abs(audio) > 0.02)
+            words = []
+            if len(loud):
+                cuts = np.flatnonzero(np.diff(loud) > 0.1 * SpeechInPieces.SR)  # bursts: >0.1 s apart
+                starts = np.concatenate(([loud[0]], loud[cuts + 1]))
+                ends = np.concatenate((loud[cuts], [loud[-1]]))
+                words = [types.SimpleNamespace(start=s / SpeechInPieces.SR, end=e / SpeechInPieces.SR, word=" w")
+                         for s, e in zip(starts, ends)]
+            return [types.SimpleNamespace(words=words)], None
+
+    def words(self, audio, chunk, cancel=None):
+        import process
+        saved = process.CHUNK_SECONDS
+        process.CHUNK_SECONDS = chunk
+        try:
+            idx = next(i for i, m in enumerate(process.MODELS) if m[1] == "cpu")
+            model = self.Heard()
+            words, _ = process.transcribe(audio, model, idx, fallback=False, cancel=cancel)
+            return words, model.calls
+        finally:
+            process.CHUNK_SECONDS = saved
+
+    def assertSameWords(self, got, want, label):
+        self.assertEqual(len(got), len(want), "%s: %d words, whole pass %d" % (label, len(got), len(want)))
+        for g, w in zip(got, want):
+            self.assertAlmostEqual(g["start"], w["start"], places=3, msg=label)
+            self.assertAlmostEqual(g["end"], w["end"], places=3, msg=label)
+
+    def test_short_track_is_one_piece_untouched(self):
+        import numpy as np
+        import process
+        a = self.track(1, 120)
+        self.assertEqual(len(process.chunk_plan(a, 300)), 1)
+        self.assertEqual(len(process.chunk_plan(a, 0)), 1)
+        self.assertEqual(len(process.chunk_plan(np.zeros(0, "float32"), 300)), 1)
+        got, calls = self.words(a, 300)
+        self.assertEqual(calls, [len(a)])  # the model saw the whole array, as before
+
+    def test_cuts_land_in_pauses_and_pieces_tile_the_track(self):
+        import process
+        a = self.track(2, 400)
+        plan = process.chunk_plan(a, 60)
+        self.assertGreater(len(plan), 3)
+        self.assertEqual(plan[0]["a"], 0)
+        self.assertEqual(plan[-1]["b"], len(a))
+        for prev, p in zip(plan, plan[1:]):
+            self.assertEqual(p["a"], prev["b"])
+            self.assertFalse(p["overlap"])
+            self.assertLess(float(abs(a[p["cut"] - 800:p["cut"] + 800]).max()), 0.01, "cut inside a word")
+        for p in plan:
+            self.assertLess((p["b"] - p["a"]) / self.SR, 1.5 * 60 + 1)
+
+    def test_joined_equals_one_pass_with_pauses(self):
+        a = self.track(3, 400)
+        whole, _ = self.words(a, 0)
+        self.assertGreater(len(whole), 300)
+        for chunk in (60, 45, 37.5):
+            got, calls = self.words(a, chunk)
+            self.assertGreater(len(calls), 3)
+            self.assertSameWords(got, whole, "chunk=%s" % chunk)
+
+    def test_joined_equals_one_pass_when_there_is_no_pause_to_cut_in(self):
+        """Words 0.1 s apart all the way: every cut falls mid-run, the pieces overlap, the seam is put
+        in a gap both transcripts agree on."""
+        import process
+        a = self.track(4, 300, word=0.4, gap=0.1, long_pause_every=10 ** 9)
+        plan = process.chunk_plan(a, 60)
+        self.assertTrue(any(p["overlap"] for p in plan))
+        whole, _ = self.words(a, 0)
+        got, calls = self.words(a, 60)
+        self.assertGreater(len(calls), 3)
+        self.assertSameWords(got, whole, "overlapped cuts")
+
+    def test_mixed_pauses_and_runs(self):
+        a1, a2 = self.track(5, 150), self.track(6, 150, gap=0.1, long_pause_every=10 ** 9)
+        a3 = self.track(7, 150)
+        import numpy as np
+        a = np.concatenate([a1, a2, a3])
+        whole, _ = self.words(a, 0)
+        got, _ = self.words(a, 50)
+        self.assertSameWords(got, whole, "mixed")
+
+    def test_times_are_in_the_tracks_own_timeline_and_ordered(self):
+        a = self.track(8, 400)
+        got, _ = self.words(a, 60)
+        self.assertEqual([w["start"] for w in got], sorted(w["start"] for w in got))
+        self.assertLess(got[-1]["end"], len(a) / self.SR + 0.01)
+        self.assertGreater(got[-1]["start"], len(a) / self.SR - 20)  # the last piece's words are not left at 0
+
+    def test_silent_and_noise_only_tracks(self):
+        import numpy as np
+        for a in (np.zeros(16000 * 700, "float32"), (np.random.default_rng(1).standard_normal(16000 * 700) * 0.001).astype("float32")):
+            got, calls = self.words(a, 100)
+            self.assertEqual(got, [])
+            self.assertGreater(len(calls), 3)
+
+    def test_cancelled_between_pieces(self):
+        import process
+        a = self.track(9, 400)
+        ev = threading.Event()
+        ev.set()
+        with self.assertRaises(process.Cancelled):
+            self.words(a, 60, cancel=ev)
+
+    def test_a_failing_piece_fails_the_whole_pass(self):
+        """As before: an error anywhere falls back to the next model, never a transcript with a hole."""
+        import process
+        a = self.track(10, 400)
+        model = self.Heard()
+        real = model.transcribe
+        state = {"n": 0}
+
+        def flaky(audio, **kw):
+            state["n"] += 1
+            if state["n"] == 3:
+                raise RuntimeError("out of memory")
+            return real(audio, **kw)
+        model.transcribe = flaky
+        idx = next(i for i, m in enumerate(process.MODELS) if m[1] == "cpu")
+        saved = process.CHUNK_SECONDS
+        process.CHUNK_SECONDS = 60
+        self.addCleanup(setattr, process, "CHUNK_SECONDS", saved)
+        with self.assertRaises(RuntimeError):
+            process.transcribe(a, model, idx, fallback=False)
+
+    def test_apply_cuts_without_cuts_is_the_same_audio(self):
+        import numpy as np
+        import process
+        a = self.track(11, 30)
+        meta = {"frames": [], "clicks": [], "track": [], "duration": len(a) / self.SR}
+        _, out = process.apply_cuts(meta, a, [(0.0, len(a) / self.SR)])
+        self.assertTrue(np.array_equal(out, a))
+        _, out = process.apply_cuts(meta, a, [(0.0, 10.0), (20.0, 30.0)])
+        self.assertTrue(np.array_equal(out, np.concatenate([a[:160000], a[320000:480000]])))
 
 
 if __name__ == "__main__":

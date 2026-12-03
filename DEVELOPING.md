@@ -51,6 +51,13 @@ on a PC with an NVIDIA GPU and the `nvidia-*-cu12` CUDA wheels installed (not in
   (the source venv's nvidia wheels, or `gpu_libs.py` fetching two DLLs for installed copies) or an
   Apple Silicon Mac (`speech_mlx.py`). A build that says nothing for 15 minutes (longer for long recordings) is
   stopped.
+- Long recordings: the speech model builds its features for the whole track at once (~50 MB per minute
+  of speech: ~9 GB for 3 h), so `process.transcribe` feeds it pieces of about 5 minutes (`CHUNK_SECONDS`;
+  a track under 7.5 minutes is still one piece, exactly as before). Cuts go in the quietest stretch near
+  each 5 minutes (`chunk_plan`), where the model has no word to split, so pieces just join end to end. Only
+  with no pause to cut in (>= 0.2 s) do two pieces overlap by 10 s and the seam goes in a gap both
+  transcripts agree is empty (`_join`). The slower model of the race stops after its current piece once the
+  other has won. Memory stays about 0.8 GB over the loaded model for any length.
 - Edits (trims) live in `edits.json`; the raw recording is never changed.
 
 ## Building and releasing

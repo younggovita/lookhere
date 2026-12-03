@@ -150,22 +150,34 @@ def vocabulary(cfg):
     return (extra + ". " + VOCAB) if extra else VOCAB
 
 
+class Cancelled(Exception):
+    """The other speech model already won the race; stop after the current piece."""
+
+
 def transcribe_race(audio, models, vocab=VOCAB):
     """Run every loaded model at once and take the first to finish. Normally the GPU wins in a
     couple of seconds; when another app (Blender, a game) has the GPU pinned, GPU transcription
-    can take 50x longer and the CPU model wins instead."""
+    can take 50x longer and the CPU model wins instead. The loser stops after its current piece."""
     if not models:
         return transcribe(audio, vocab=vocab)
     results = queue.Queue()
+    cancel = threading.Event()
 
     def run(model, idx):
         try:
-            results.put(("ok", transcribe(audio, model, idx, fallback=False, vocab=vocab)))
+            results.put(("ok", transcribe(audio, model, idx, fallback=False, vocab=vocab, cancel=cancel)))
         except Exception as e:
             results.put(("err", e))
 
     for model, idx in models:
         threading.Thread(target=run, args=(model, idx), daemon=True).start()
+    try:
+        return _first_result(results, models)
+    finally:
+        cancel.set()
+
+
+def _first_result(results, models):
     # On a Mac (M1, 8 GB) the large model takes 1.5-2.5x as long as small.en even with the GPU free
     # (1:07 of speech: 9.5-10.6 s vs 6.1-6.6 s side by side), so a plain race never used it. Wait for
     # it until 3x the CPU model's time; past that the GPU is busy elsewhere, so take small.en.
@@ -190,19 +202,117 @@ def transcribe_race(audio, models, vocab=VOCAB):
     raise err
 
 
-def transcribe(audio, model=None, idx=0, fallback=True, vocab=VOCAB):
+# ---------- long recordings: transcribe in pieces ----------
+# The speech model builds its features for everything it is given at once (~50 MB per minute of
+# speech on large-v3-turbo: ~9 GB for 3 h of talking). So a long recording goes through it in pieces
+# of about CHUNK_SECONDS, cut where the voice track is quiet. The model already reads 30 s windows
+# independently (condition_on_previous_text=False), so a cut in a pause changes nothing it could
+# have used. Only if there is no pause to cut in (a continuous run of speech or noise) does a cut
+# fall mid-sound: those two pieces overlap by 2*CHUNK_OVERLAP seconds and the seam is put in a gap
+# that both transcripts agree is empty, so no word is lost or said twice.
+SR = 16000
+CHUNK_SECONDS = 300.0   # target length of one piece (~250 MB of speech features on the large model)
+CHUNK_SLACK = 60.0      # a pause may be this much earlier or later than the target
+CHUNK_OVERLAP = 5.0     # seconds on each side of a cut that had no pause to land in
+MIN_PAUSE = 0.2         # shortest quiet stretch worth cutting in (seconds)
+
+
+def _quiet_run(audio, a, b):
+    """The longest quiet stretch inside audio[a:b] (sample numbers): (length_seconds, middle_sample),
+    or (0, None). Quiet = 20 ms frames under 1.5x the window's 20th-percentile level (its own room
+    noise or softest speech, so it adapts to a noisy room) and never above a quarter of its 90th
+    percentile (so a window of unbroken speech has no "quiet" in it)."""
+    frame = SR // 50
+    n = (b - a) // frame
+    if n < 2:
+        return 0.0, None
+    x = np.asarray(audio[a:a + n * frame], np.float32).reshape(n, frame)
+    rms = np.sqrt(np.mean(np.square(x, dtype=np.float32), axis=1, dtype=np.float32))
+    p20, p90 = np.percentile(rms, (20, 90))
+    quiet = rms < max(min(float(p20) * 1.5, float(p90) * 0.25), 1e-4)
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], quiet.view(np.int8), [0]))))
+    if not len(edges):
+        return 0.0, None
+    starts, ends = edges[0::2], edges[1::2]
+    k = int(np.argmax(ends - starts))
+    return (ends[k] - starts[k]) * frame / SR, a + int((starts[k] + ends[k]) // 2) * frame
+
+
+def chunk_plan(audio, target=None):
+    """Where to cut a long voice track: a list of pieces {"a": first sample, "b": end sample,
+    "cut": sample of the cut before this piece or None, "overlap": True if that cut had no pause to
+    land in}. A track under 1.5x the target is one piece, exactly as before pieces existed."""
+    target = float(CHUNK_SECONDS if target is None else target)
+    n = len(audio)
+    if target <= 0 or n <= 1.5 * target * SR:
+        return [{"a": 0, "b": n, "cut": None, "overlap": False}]
+    slack = min(CHUNK_SLACK, target / 3)
+    ov = int(CHUNK_OVERLAP * SR)
+    pieces, a, cut, over = [], 0, None, False  # a: where the next piece's audio starts
+    pos = 0                                    # where the next piece's own part starts
+    while True:
+        if n - pos <= 1.5 * target * SR:
+            pieces.append({"a": a, "b": n, "cut": cut, "overlap": over})
+            return pieces
+        want = pos + int(target * SR)
+        length, mid = _quiet_run(audio, want - int(slack * SR), want + int(slack * SR))
+        if length >= MIN_PAUSE:
+            nxt, nover = mid, False
+        else:
+            nxt, nover = want, True
+        pieces.append({"a": a, "b": min(n, nxt + (ov if nover else 0)), "cut": cut, "overlap": over})
+        a, pos, cut, over = nxt - (ov if nover else 0), nxt, nxt, nover
+
+
+def _seam(prev, new, cut):
+    """Where to join two overlapping transcripts (times in seconds): the middle of the longest
+    stretch around `cut` that is free of words in both."""
+    lo, hi = cut - CHUNK_OVERLAP, cut + CHUNK_OVERLAP
+    spans = sorted((w["start"], w["end"]) for ws in (prev, new) for w in ws if w["end"] > lo and w["start"] < hi)
+    best, edge = (0.0, cut), lo
+    for s, e in spans + [(hi, hi)]:
+        if s - edge > best[0]:
+            best = (s - edge, (s + edge) / 2)
+        edge = max(edge, e)
+    return best[1]
+
+
+def _join(prev, new, cut_s):
+    seam = _seam(prev, new, cut_s)
+    keep = [w for w in prev if (w["start"] + w["end"]) / 2 < seam]
+    return keep + [w for w in new if (w["start"] + w["end"]) / 2 >= seam]
+
+
+def transcribe_pieces(audio, run, cancel=None, plan=None):
+    """Run `run(piece_audio) -> words (seconds from the piece's start)` over each piece of a long
+    track and join the results into one word list in the track's own timeline."""
+    words = []
+    for p in plan or chunk_plan(audio):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        t0 = p["a"] / SR
+        got = [dict(w, start=w["start"] + t0, end=w["end"] + t0) for w in run(audio[p["a"]:p["b"]])]
+        words = _join(words, got, p["cut"] / SR) if p["overlap"] else words + got
+    return words
+
+
+def transcribe(audio, model=None, idx=0, fallback=True, vocab=VOCAB, cancel=None):
     """Word-timed transcript. Falls back to the next model in MODELS if one fails."""
     while True:
         if model is None:
             model, idx = load_model(idx)
         try:
             if MODELS[idx][1] == "metal":
-                return model.words(audio, vocab), "large-v3-turbo on the Mac's GPU"
-            segs, _ = model.transcribe(audio, language="en", vad_filter=True, word_timestamps=True,
-                                       condition_on_previous_text=False, hotwords=vocab or None)
-            words = [{"start": w.start, "end": w.end, "word": w.word.strip()}
-                     for s in segs for w in (s.words or []) if w.word.strip()]
-            return words, "%s on %s" % MODELS[idx][:2]
+                return transcribe_pieces(audio, lambda a: model.words(a, vocab), cancel), "large-v3-turbo on the Mac's GPU"
+
+            def run(a):
+                segs, _ = model.transcribe(a, language="en", vad_filter=True, word_timestamps=True,
+                                           condition_on_previous_text=False, hotwords=vocab or None)
+                return [{"start": w.start, "end": w.end, "word": w.word.strip()}
+                        for s in segs for w in (s.words or []) if w.word.strip()]
+            return transcribe_pieces(audio, run, cancel), "%s on %s" % MODELS[idx][:2]
+        except Cancelled:
+            raise
         except Exception as e:
             print("transcribe with %s failed: %r" % (MODELS[idx][0], e), file=sys.stderr)
             if not fallback or idx + 1 >= len(MODELS):
@@ -533,8 +643,9 @@ def apply_cuts(meta, audio, K):
     out["duration"] = round(sum(b - a for a, b in K), 2)
     if out["frames"] and out["frames"][0]["t"] > 0.5:
         out["frames"][0] = dict(out["frames"][0], t=0.0)
-    if audio is not None:
-        audio = np.concatenate([audio[int(a * 16000):int(b * 16000)] for a, b in K]) if K else audio
+    if audio is not None and K:
+        parts = [audio[int(a * 16000):int(b * 16000)] for a, b in K]
+        audio = parts[0] if len(parts) == 1 else np.concatenate(parts)  # nothing cut: no second copy
     return out, audio
 
 

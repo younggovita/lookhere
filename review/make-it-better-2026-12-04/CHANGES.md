@@ -19,8 +19,13 @@ frames and no transcript). small.en on the CPU grew about 28 MB per minute.
   be split, and the pieces simply join end to end: nothing to de-duplicate.
 - **Fallback if there is no pause** (continuous talk or noise for a whole 2-minute search window): the two
   pieces overlap by 10 s and `_join` puts the seam in the longest stretch free of words in *both*
-  transcripts, keeping the first piece's words before it and the second's after. Neither word is lost or
-  said twice, because the seam never lands inside a word of either.
+  transcripts, keeping the first piece's words before it and the second's after. No word is cut in two,
+  but where the two transcripts disagree about the overlap itself a filler or a word can be lost or doubled:
+  forcing an overlap cut every 45 s through the 11 min joined track (14 seams, a test case; real tracks
+  only get this with no 0.2 s pause in a 2-minute window) differed from one pass by 10 words only-before and
+  4 only-after within +-5 s of the seams (mostly "um", "like"), 96.5% of words identical overall. Picking
+  the gap closest to the cut instead of the longest was tried and made no difference, so it was left out.
+  (The independent review found the same, about one word per such seam.)
 - The slower model of the CPU/GPU race now **stops after its current piece** once the other has won (it
   used to run on for the whole recording in the background).
 - `apply_cuts` no longer copies the 16 kHz audio when nothing was cut (one fewer 0.7 GB copy for 3 h).
@@ -44,7 +49,7 @@ spike of ~1.9 GB is separate and the same before and after).
 | 11.3 min | small, CPU | 674 MB / 94 s | 666 MB / 105 s (2 pieces; 90 s with 2-min pieces) |
 | each saved recording (0.05-3.8 min) | large | 23-584 MB | identical (one piece) |
 
-Memory is now flat with length (about 550 MB is the floor for any speech with the large model, plus
+Memory is now flat with length (committed memory of the whole process is 1.2-1.4 GB; about 550 MB working-set growth is the floor for any speech with the large model, plus
 ~250 MB for one piece of features). Time is the same or better (3 h: -22%).
 
 ## Transcript quality, before vs after (word-level diff, `tools/review/compare_words.py`)

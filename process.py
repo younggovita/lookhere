@@ -209,7 +209,9 @@ def _first_result(results, models):
 # independently (condition_on_previous_text=False), so a cut in a pause changes nothing it could
 # have used. Only if there is no pause to cut in (a continuous run of speech or noise) does a cut
 # fall mid-sound: those two pieces overlap by 2*CHUNK_OVERLAP seconds and the seam is put in a gap
-# that both transcripts agree is empty, so no word is lost or said twice.
+# that both transcripts agree is empty, so no word is cut in two. Where the two transcripts disagree
+# about the overlap itself (the model heard it differently each time) a filler or a word can still be
+# lost or doubled there: measured at about one word per seam on forced seams in real speech.
 SR = 16000
 CHUNK_SECONDS = 300.0   # target length of one piece (~250 MB of speech features on the large model)
 CHUNK_SLACK = 60.0      # a pause may be this much earlier or later than the target

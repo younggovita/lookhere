@@ -56,8 +56,9 @@ on a PC with an NVIDIA GPU and the `nvidia-*-cu12` CUDA wheels installed (not in
   a track under 7.5 minutes is still one piece, exactly as before). Cuts go in the quietest stretch near
   each 5 minutes (`chunk_plan`), where the model has no word to split, so pieces just join end to end. Only
   with no pause to cut in (>= 0.2 s) do two pieces overlap by 10 s and the seam goes in a gap both
-  transcripts agree is empty (`_join`). The slower model of the race stops after its current piece once the
-  other has won. Memory stays about 0.8 GB over the loaded model for any length.
+  transcripts agree is empty (`_join`; where the two transcripts disagree about the overlap a word or a filler can
+  still be lost or doubled, about one per seam in real speech, and only in this rare case). The slower model of the race stops after its current piece once the
+  other has won. Memory stays about 0.8 GB (working set; 1.2-1.4 GB committed) over the loaded model for any length.
 - Edits (trims) live in `edits.json`; the raw recording is never changed.
 
 ## Building and releasing

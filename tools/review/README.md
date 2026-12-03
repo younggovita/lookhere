@@ -140,3 +140,10 @@ without saving and restoring (the live-clipboard test is the only one that may).
   False in <5 s. Real app finding: process.mono_audio peaks ~108 MB per minute of 48 kHz stereo (19 GB projected
   for 3 h, ~6.5 GB for 1 h) and is not inside a try, so a MemoryError fails the whole build (recording folder kept).
   Everything else in check.py passes, incl. a worker run from a non-English APP folder with --video and nomic.
+- 2026-12-04 (re-check of 98a0a42): mono_audio now reads in blocks (+45 MB flat beyond the 16 kHz result, ~0.7 GB for 3 h;
+  bit-identical on all 15 saved recordings and on edge cases). Still open, not fixed: faster-whisper builds features for the
+  whole speech track at once (~50 MB per minute of speech, ~9 GB for 3 h of talking on large-v3-turbo; a MemoryError is
+  caught and the paste carries frames without a transcript), and apply_cuts copies the 16 kHz audio once more. Transcribing
+  in chunks would be a design change (word timestamps across chunks): Morgan's call. Two runs of the same recording can
+  differ in transcript/paste because the GPU and CPU speech models race: compare images/transcripts across runs only
+  with that in mind (the reviewer's old-vs-new run happened to match).

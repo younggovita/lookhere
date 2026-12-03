@@ -16,6 +16,19 @@ For the independent reviewer that checks Lookhere before Morgan sees it. Use the
   its folder; rewrites selftest.json).
 - Run Python with `-I` and `PYTHONIOENCODING=utf-8`.
 
+## One command
+`venv\Scripts\python.exe -I tools\review\check.py` prints PASS or FAIL per step and a final PASS/FAIL (exit 0/1):
+compile every .py, run `test_lookhere.py` (stubbed recorder with no mic or a refused mic, clipboard payload
+from damaged/odd recording folders, damaged config.json, 30-day cleanup, note grouping at hours of speech, and
+`process.mono_audio` memory scaled to a 3 h recording), then rebuild COPIES of the reference recording with the
+real worker (plain, no mic, no clicks, no video, one monitor, trimmed, paused, non-English folder name) and check
+paste.json, the attachments and that the source recording is unchanged. Flags: `--quick` (skip the rebuilds,
+~10 s), `--live-clipboard` (also holds the real clipboard from a second process; saves and restores its text),
+`--recording <dir>`. In a git worktree it finds the main checkout's `recordings\` and you run it with the main
+checkout's venv python. It never records the screen or mic: the real `--selftest` does, so it is not in here.
+Add a test to `test_lookhere.py` for every bug you find. Do not call `set_clipboard` for real from a test
+without saving and restoring (the live-clipboard test is the only one that may).
+
 ## Helpers
 - `rebuild.py <recording> <scratch_dir> [variants] [--video]`: copies a recording (minus its outputs),
   applies edge-case variants (`nomic noclicks novideo onemon trim pauses dropraw`), runs process.py

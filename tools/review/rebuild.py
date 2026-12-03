@@ -87,6 +87,9 @@ def main():
     code = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--app=")), APP)  # old_app.py copy
     py = os.path.join(APP, "venv", "Scripts", "python.exe") if os.name == "nt" else os.path.join(APP, "venv", "bin", "python")
     cmd = [py, "-I", os.path.join(code, "process.py"), dst]
+    if not os.path.exists(py):  # a git worktree has no venv of its own: use the one running this script
+        py = sys.executable
+    cmd = [py, "-I", os.path.join(code, "process.py"), dst]
     exe = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--exe=")), None)
     if exe:  # an INSTALLED copy's worker (Lookhere.exe --worker), e.g. to check its speech model/device
         cmd = [exe, "--worker", dst]

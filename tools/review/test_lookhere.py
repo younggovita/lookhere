@@ -1,0 +1,448 @@
+"""Unit tests for Lookhere that never touch the real screen, mic, clipboard or Morgan's recordings.
+
+Run through check.py, or directly:  venv\\Scripts\\python.exe -m unittest discover -s tools/review -p "test_*.py"
+Everything that would record, paste or delete is stubbed or pointed at a temp folder.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+APP = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, APP)
+
+import notes  # noqa: E402  (pure: PIL + numpy only)
+import paths  # noqa: E402
+
+try:
+    import screen_explain as se  # noqa: E402  (imports Tk/pystray/pynput but starts nothing)
+except Exception as e:  # pragma: no cover
+    se = None
+    SE_ERROR = repr(e)
+
+
+def W(word, start, end):
+    return {"word": word, "start": start, "end": end}
+
+
+class Tmp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="lookhere-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+
+class NotesText(unittest.TestCase):
+    def test_fmt_parse_roundtrip(self):
+        self.assertEqual(notes.fmt(0), "0:00")
+        self.assertEqual(notes.fmt(-5), "0:00")
+        self.assertEqual(notes.fmt(83.9), "1:23")
+        self.assertEqual(notes.parse_time("1:23"), 83)
+        self.assertEqual(notes.parse_time("1:02:03"), 3723)
+        with self.assertRaises(ValueError):
+            notes.parse_time("abc")
+
+    def test_fmt_hour_plus(self):
+        # a 75 minute recording reads "75:10", still unambiguous
+        self.assertEqual(notes.fmt(75 * 60 + 10), "75:10")
+
+    def test_group_notes_empty_and_single(self):
+        self.assertEqual(notes.group_notes([]), [])
+        one = notes.group_notes([W("hello", 0.0, 0.4)])
+        self.assertEqual(len(one), 1)
+        self.assertEqual(one[0]["text"], "hello")
+
+    def test_group_notes_long_talk_is_capped(self):
+        words = [W("w%d" % i, i * 0.5, i * 0.5 + 0.4) for i in range(400)]  # 200 s of nonstop talk
+        out = notes.group_notes(words)
+        self.assertGreater(len(out), 6)
+        self.assertTrue(all(n["end"] - n["start"] <= 26 for n in out))
+        self.assertEqual(sum(len(n["words"]) for n in out), 400)
+
+    def test_group_notes_hours_is_fast(self):
+        words = [W("w%d" % i, i * 0.5, i * 0.5 + 0.4) for i in range(40000)]  # about 5.5 hours of words
+        t = time.monotonic()
+        notes.group_notes(words)
+        self.assertLess(time.monotonic() - t, 10)
+
+    def test_paste_text_without_images_or_notes(self):
+        text = notes.paste_text([], "2026-12-04 10:00", 0.0, 0, 0, "review.md", "preview.mp4", [])
+        self.assertIn("Screen recording", text)
+        self.assertNotIn("attached image", text)
+
+    def test_paste_text_one_vs_many_images(self):
+        en = {"kind": "note", "note": {"start": 1.0, "text": "look here"}, "lo": 0, "hi": 5,
+              "anchors": [{"t": 2.0, "kind": "word", "attached": True}]}
+        one = notes.paste_text([en], "x", 60, 1, 1, "r.md", "p.mp4", [])
+        self.assertIn("The attached image is the key moment", one)
+        many = notes.paste_text([en], "x", 60, 3, 3, "r.md", "p.mp4", [])
+        self.assertIn("The 3 attached images", many)
+
+    def test_silent_text(self):
+        en = {"anchors": [{"kind": "click"}, {"kind": "click"}], "lo": 0, "hi": 10}
+        self.assertIn("2 clicks", notes.silent_text(en, []))
+        self.assertEqual(notes.silent_text({"anchors": [], "lo": 0, "hi": 1}, []), "(no talking)")
+
+
+class PathsAndWorker(unittest.TestCase):
+    def test_worker_cmd_keeps_non_english_path_intact(self):
+        rec = os.path.join("C:\\", "Users", "Zoë 山田", "Lookhere", "recordings", "2026-12-04_101500")
+        cmd = paths.worker_cmd(rec, ["--wait"])
+        self.assertIn(rec, cmd)  # a list: no shell quoting to mangle it
+        self.assertEqual(cmd[-1], "--wait")
+
+
+@unittest.skipIf(se is None, "screen_explain failed to import")
+class Clipboard(Tmp):
+    """App._to_clipboard with set_clipboard stubbed: nothing touches the real clipboard."""
+
+    def run_to_clipboard(self, rec, ret=True):
+        calls = []
+        orig = se.set_clipboard
+        se.set_clipboard = lambda text, files=(): calls.append((text, list(files))) or ret
+        try:
+            ok = se.App._to_clipboard(None, rec)
+        finally:
+            se.set_clipboard = orig
+        return ok, calls
+
+    def make_rec(self, name="2026-12-04_101500", message="notes here", files=("notes.txt",)):
+        rec = os.path.join(self.tmp, name)
+        os.makedirs(rec)
+        if message is not None:
+            with open(os.path.join(rec, "message.txt"), "w", encoding="utf-8") as f:
+                f.write(message)
+        for fn in files:
+            with open(os.path.join(rec, fn), "w", encoding="utf-8") as f:
+                f.write("x")
+        with open(os.path.join(rec, "paste.json"), "w", encoding="utf-8") as f:
+            json.dump({"files": list(files)}, f)
+        return rec
+
+    def test_normal(self):
+        rec = self.make_rec()
+        ok, calls = self.run_to_clipboard(rec)
+        self.assertTrue(ok)
+        self.assertEqual(calls[0][0], "notes here")
+        self.assertEqual(calls[0][1], [os.path.join(rec, "notes.txt")])
+
+    def test_non_english_folder(self):
+        rec = self.make_rec(name="録画 Zoë ñ")
+        ok, calls = self.run_to_clipboard(rec)
+        self.assertTrue(ok)
+        self.assertTrue(os.path.exists(calls[0][1][0]))
+
+    def test_clipboard_refuses(self):
+        rec = self.make_rec()
+        ok, _ = self.run_to_clipboard(rec, ret=False)
+        self.assertFalse(ok)  # caller shows "Couldn't reach the clipboard"
+
+    def test_damaged_paste_json_falls_back_to_video_or_false(self):
+        rec = self.make_rec()
+        with open(os.path.join(rec, "paste.json"), "w") as f:
+            f.write("{not json")
+        ok, calls = self.run_to_clipboard(rec)
+        self.assertFalse(ok)  # no preview.mp4 either
+        with open(os.path.join(rec, "preview.mp4"), "wb") as f:
+            f.write(b"x")
+        ok, calls = self.run_to_clipboard(rec)
+        self.assertTrue(ok)
+        self.assertEqual(calls[0][1], [os.path.join(rec, "preview.mp4")])
+
+    def test_missing_message_uses_fallback_text(self):
+        rec = self.make_rec(message=None)
+        ok, calls = self.run_to_clipboard(rec)
+        self.assertTrue(ok)
+        self.assertTrue(calls[0][0])
+
+    def test_paste_json_wrong_shapes(self):
+        rec = self.make_rec()
+        for bad in ('[]', '{"files": 5}', '{"files": null}', '{"nofiles": 1}', '"str"'):
+            with open(os.path.join(rec, "paste.json"), "w") as f:
+                f.write(bad)
+            try:
+                self.run_to_clipboard(rec)
+            except Exception as e:  # a recording folder with a hand-damaged file must not crash the app
+                self.fail("paste.json %s raised %r" % (bad, e))
+
+    @unittest.skipUnless(os.environ.get("LOOKHERE_TEST_CLIPBOARD") == "1" and os.name == "nt",
+                         "touches the real clipboard: run check.py --live-clipboard")
+    def test_real_set_clipboard_reports_failure_when_clipboard_is_held(self):
+        """Another APP holding the clipboard (a separate process here): set_clipboard must return False,
+        not hang, not raise. Saves the clipboard's text first and puts it back; skipped when the
+        clipboard holds anything but text (files, images) because that can't be restored."""
+        import ctypes
+        import ctypes.wintypes as wt
+        u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+        u32.OpenClipboard.argtypes = [wt.HWND]
+        u32.GetClipboardData.restype = wt.HANDLE
+        u32.GetClipboardData.argtypes = [wt.UINT]
+        k32.GlobalLock.restype = wt.LPVOID
+        k32.GlobalLock.argtypes = [wt.HGLOBAL]
+        k32.GlobalUnlock.argtypes = [wt.HGLOBAL]
+        self.assertTrue(u32.OpenClipboard(None))
+        try:
+            fmts, f = [], 0
+            while True:
+                f = u32.EnumClipboardFormats(f)
+                if not f:
+                    break
+                fmts.append(f)
+            if any(x in (15, 2, 8, 17) for x in fmts):  # CF_HDROP, CF_BITMAP, CF_DIB, CF_DIBV5
+                self.skipTest("the clipboard holds files or an image: not touching it")
+            saved = None
+            if 13 in fmts:
+                h = u32.GetClipboardData(13)
+                p = k32.GlobalLock(h)
+                saved = ctypes.wstring_at(p)
+                k32.GlobalUnlock(h)
+        finally:
+            u32.CloseClipboard()
+        holder = subprocess.Popen([sys.executable, "-I", "-c",
+                                   "import ctypes, time; u = ctypes.windll.user32; "
+                                   "assert u.OpenClipboard(None); print('held', flush=True); time.sleep(30)"],
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            t0 = time.monotonic()
+            self.assertIs(se.set_clipboard("held by someone else"), False)
+            self.assertLess(time.monotonic() - t0, 5)
+        finally:
+            holder.kill()
+            holder.wait()
+            if saved is not None:
+                se.set_clipboard(saved)  # nobody holds it now: put the text back
+
+
+@unittest.skipIf(se is None, "screen_explain failed to import")
+class Housekeeping(Tmp):
+    def test_cleanup_old_removes_only_old_recordings(self):
+        root = os.path.join(self.tmp, "recordings")
+        os.makedirs(root)
+        old, new, other = "2020-01-01_000000", time.strftime("%Y-%m-%d_%H%M%S"), "notes-folder"
+        for n in (old, new, other):
+            os.makedirs(os.path.join(root, n))
+        saved = dict(se.CONFIG)
+        se.CONFIG.update(recordings_dir=root, keep_days=30)
+        try:
+            se.cleanup_old()
+        finally:
+            se.CONFIG.clear()
+            se.CONFIG.update(saved)
+        self.assertFalse(os.path.exists(os.path.join(root, old)))
+        self.assertTrue(os.path.exists(os.path.join(root, new)))
+        self.assertTrue(os.path.exists(os.path.join(root, other)))
+
+    def test_cleanup_old_missing_root(self):
+        saved = dict(se.CONFIG)
+        se.CONFIG["recordings_dir"] = os.path.join(self.tmp, "nope")
+        try:
+            se.cleanup_old()
+        finally:
+            se.CONFIG.clear()
+            se.CONFIG.update(saved)
+
+    def test_damaged_config_json_runs_on_defaults(self):
+        """A half-written or hand-edited config.json must not stop the app starting."""
+        copy = os.path.join(self.tmp, "app")
+        os.makedirs(copy)
+        for n in os.listdir(APP):
+            if n.endswith(".py") or n in ("VERSION",):
+                shutil.copy2(os.path.join(APP, n), copy)
+        for bad in ("{oops", "[1,2]", "", "\x00\x00", '{"hotkey": 5}'):
+            with open(os.path.join(copy, "config.json"), "w", encoding="utf-8") as f:
+                f.write(bad)
+            r = subprocess.run([sys.executable, "-I", "-c",
+                                "import sys; sys.path.insert(0, %r); import screen_explain as s; print(s.CONFIG['hotkey'], s.CONFIG['keep_days'])" % copy],
+                               cwd=copy, capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, PYTHONPATH=copy))
+            self.assertEqual(r.returncode, 0, "config %r: %s" % (bad, r.stderr[-400:]))
+
+
+@unittest.skipIf(se is None, "screen_explain failed to import")
+class RecorderNoMic(Tmp):
+    """Recorder with the screen, mic, mouse and capture loop all stubbed. No real recording happens."""
+
+    def setUp(self):
+        super().setUp()
+        self.saved = dict(se.CONFIG)
+        se.CONFIG["recordings_dir"] = os.path.join(self.tmp, "recordings")
+        self.patches = {
+            "ScreenVideo": se.ScreenVideo, "MacScreenVideo": getattr(se, "MacScreenVideo", None),
+            "pick_input": se.pick_input, "mouse": se.mouse,
+            "_capture_loop": se.Recorder._capture_loop,
+        }
+
+        class FakeVideo:
+            error = None
+            start_mono = None
+            files = []
+
+            def __init__(self, *a, **k):
+                pass
+
+            def stop(self):
+                return 0
+
+            def ended(self):
+                return True
+
+        class FakeListener:
+            def __init__(self, **k):
+                pass
+
+            def start(self):
+                pass
+
+            def stop(self):
+                pass
+
+        class FakeMouse:
+            Listener = FakeListener
+
+        se.ScreenVideo = se.MacScreenVideo = FakeVideo
+        se.mouse = FakeMouse
+        se.Recorder._capture_loop = lambda self: None
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        se.ScreenVideo, se.MacScreenVideo = self.patches["ScreenVideo"], self.patches["MacScreenVideo"]
+        se.pick_input, se.mouse = self.patches["pick_input"], self.patches["mouse"]
+        se.Recorder._capture_loop = self.patches["_capture_loop"]
+        se.CONFIG.clear()
+        se.CONFIG.update(self.saved)
+
+    def test_no_microphone_device(self):
+        def none(name):
+            raise RuntimeError("Error querying device -1")
+        se.pick_input = none
+        r = se.Recorder()
+        r.start()
+        self.assertTrue(r.active)
+        self.assertTrue(r.no_mic)
+        self.assertFalse(os.path.exists(os.path.join(r.dir, "audio.wav")))  # no empty header left behind
+        self.assertFalse(r.mic_blocked)
+        r.cancel()
+        self.assertFalse(os.path.exists(r.dir))
+
+    def test_mic_denied_when_stream_opens_then_fails(self):
+        """Device found, but opening or starting the stream is refused (privacy setting, in use)."""
+        se.pick_input = lambda name: (0, {"default_samplerate": 44100, "max_input_channels": 2, "name": "Fake mic"})
+
+        def refuse(*a, **k):
+            raise OSError("Error opening InputStream: Access is denied")
+        orig = se.input_stream
+        se.input_stream = refuse
+        try:
+            r = se.Recorder()
+            r.start()
+        finally:
+            se.input_stream = orig
+        self.assertTrue(r.no_mic)
+        self.assertFalse(os.path.exists(os.path.join(r.dir, "audio.wav")))
+        r.cancel()
+
+    def test_stream_start_fails_after_wav_opened(self):
+        se.pick_input = lambda name: (0, {"default_samplerate": 48000, "max_input_channels": 1, "name": "Fake mic"})
+
+        class BadStream:
+            def start(self):
+                raise OSError("stream busy")
+
+            def stop(self):
+                pass
+
+            def close(self):
+                pass
+        orig = se.input_stream
+        se.input_stream = lambda *a, **k: BadStream()
+        try:
+            r = se.Recorder()
+            r.start()
+        finally:
+            se.input_stream = orig
+        self.assertTrue(r.no_mic)
+        self.assertFalse(os.path.exists(os.path.join(r.dir, "audio.wav")))
+        r.cancel()
+
+    def test_stop_without_mic_writes_events_and_a_buildable_folder(self):
+        se.pick_input = lambda name: (_ for _ in ()).throw(RuntimeError("no mic"))
+        r = se.Recorder()
+        r.start()
+        time.sleep(0.3)
+        d = r.stop()
+        with open(os.path.join(d, "events.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+        self.assertEqual(meta["mic"], "none")
+        self.assertIn("monitors", meta)
+        self.assertFalse(os.path.exists(os.path.join(d, "audio.wav")))
+
+    def test_pause_resume_bookkeeping(self):
+        se.pick_input = lambda name: (_ for _ in ()).throw(RuntimeError("no mic"))
+        r = se.Recorder()
+        r.start()
+        r.toggle_pause()
+        time.sleep(0.2)
+        r.toggle_pause()
+        self.assertEqual(len(r.pauses), 1)
+        self.assertLess(r.active_elapsed(), r.elapsed())
+        r.stop()
+
+
+class LongRecordingMemory(Tmp):
+    """process.mono_audio on a long recording. Measures peak memory on a short synthetic recording
+    and scales it: a multi-hour talk must not need more than MAX_GB of RAM to build."""
+    MAX_GB = 1.5
+    HOURS = 3
+    MINUTES_MEASURED = 5
+
+    def test_mono_audio_memory_scales_sanely(self):
+        import numpy as np
+        import soundfile as sf
+        rec = os.path.join(self.tmp, "rec")
+        os.makedirs(rec)
+        sr, ch = 48000, 2
+        n = self.MINUTES_MEASURED * 60 * sr
+        rng = np.random.default_rng(1)
+        with sf.SoundFile(os.path.join(rec, "audio.wav"), "w", samplerate=sr, channels=ch, subtype="PCM_16") as f:
+            for _ in range(self.MINUTES_MEASURED):
+                f.write((rng.standard_normal((60 * sr, ch)) * 0.05).astype("float32"))
+        # measure in a child so this process's own memory doesn't count
+        child = (
+            "import os,sys,ctypes,ctypes.wintypes as wt\n"
+            "sys.path.insert(0, %r)\n"
+            "import process\n"
+            "class PMC(ctypes.Structure):\n"
+            "    _fields_=[('cb',wt.DWORD),('PageFaultCount',wt.DWORD),('PeakWorkingSetSize',ctypes.c_size_t),"
+            "('WorkingSetSize',ctypes.c_size_t),('QuotaPeakPagedPoolUsage',ctypes.c_size_t),"
+            "('QuotaPagedPoolUsage',ctypes.c_size_t),('QuotaPeakNonPagedPoolUsage',ctypes.c_size_t),"
+            "('QuotaNonPagedPoolUsage',ctypes.c_size_t),('PagefileUsage',ctypes.c_size_t),"
+            "('PeakPagefileUsage',ctypes.c_size_t)]\n"
+            "def peak():\n"
+            "    p=PMC(); p.cb=ctypes.sizeof(p)\n"
+            "    ctypes.windll.kernel32.GetCurrentProcess.restype=ctypes.c_void_p\n"
+            "    ctypes.windll.psapi.GetProcessMemoryInfo.argtypes=[ctypes.c_void_p,ctypes.POINTER(PMC),wt.DWORD]\n"
+            "    ctypes.windll.psapi.GetProcessMemoryInfo(ctypes.windll.kernel32.GetCurrentProcess(),ctypes.byref(p),p.cb)\n"
+            "    return p.PeakWorkingSetSize\n"
+            "base=peak()\n"
+            "a=process.mono_audio(%r)\n"
+            "print(peak()-base, len(a))\n"
+        ) % (APP, rec)
+        if os.name != "nt":
+            self.skipTest("Windows-only memory probe")
+        r = subprocess.run([sys.executable, "-I", "-c", child], capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        peak = int(r.stdout.split()[0])
+        per_minute = peak / self.MINUTES_MEASURED
+        projected = per_minute * 60 * self.HOURS / 1e9
+        self.assertLess(projected, self.MAX_GB,
+                        "mono_audio peaks at %.0f MB for %d min stereo 48 kHz, projecting to %.1f GB for %d h (limit %.0f GB)"
+                        % (peak / 1e6, self.MINUTES_MEASURED, projected, self.HOURS, self.MAX_GB))
+
+
+if __name__ == "__main__":
+    unittest.main()

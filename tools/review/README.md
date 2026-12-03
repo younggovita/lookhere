@@ -43,6 +43,14 @@ For the independent reviewer that checks Lookhere before Morgan sees it. Use the
 - Pull any moment from a copy: `venv\Scripts\python.exe -I process.py <copy> --frame M:SS`
   (exit 2 = bad or out-of-range time).
 
+- `publish_sim.ps1` (PowerShell tool; runs `publish_sim.py`): replays build.publish() with gh and git
+  stubbed in-process, so no release is touched. Scenarios: Windows-first then Mac CI; Mac CI with no draft
+  then Windows (whose notes win?); Mac CI on a VERSION whose release is already live.
+- `cmp_dmg_lists.py <list_a> <list_b>`: diff two dmgs from Windows. Make the lists with
+  `7z l -slt <dmg> > list.txt` (7z is on PATH); extract one file with `7z e -o<dir> <dmg> 'Lookhere.app\Contents\Info.plist'`.
+- Mac CI runs: `gh run view <id> --repo younggovita/lookhere --log`, artifact via `gh run download <id> --dir <scratch>`.
+  The repo is PUBLIC: run logs and artifacts are visible to anyone.
+
 ## Reference-case ground truth (what each design's attached image should show)
 1. oval Amit Bukshpan lily-of-the-valley pin (0:18-0:20); blue "birds white background" pin (0:33-0:40);
    embossed sparrows (0:47)

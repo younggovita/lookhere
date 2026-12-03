@@ -1,0 +1,96 @@
+Lookhere Mac auto-update test: 0.3.8 -> 1.0.0
+Run 2026-12-03 13:44-13:51 on the MacBook Pro M1 (8 GB), macOS 27.2.1
+Repo branch v0.4 at 2b07105 (git pull: already up to date). updater.py is identical in v0.3.8 and
+HEAD, and 0.3.8's _install_update matches HEAD (stage, then events.put("quit") -> root.destroy).
+Update source: test repo younggovita/lookhere-update-test, release v1.0.0. The real repo was only
+downloaded from (v0.3.8 dmg); no tags, releases or main touched.
+
+OVERALL: PASS. 0.3.8 found 1.0.0, the update downloaded and verified, staged, swapped in after the
+quit, and the app relaunched itself as 1.0.0, signed and Gatekeeper-accepted, with data kept.
+The dmg tested is the 13:24 build (predates 39f73bc, see mac-build-1.0.0.txt).
+
+STEP 1 Upload Mac dmg to test release: PASS
+- gh logged in as younggovita (keyring). Local dmg: shasum -c OK before upload.
+- gh release upload v1.0.0 -R younggovita/lookhere-update-test <dmg> <sha256> --clobber: 40 s
+- Release assets now: Lookhere-1.0.0-mac.dmg 290383357, .dmg.sha256 89, Lookhere-Setup-1.0.0.exe
+  130471054, .exe.sha256 91 (all "uploaded"). Release not draft, not prerelease.
+
+STEP 2 Existing install / config: PASS
+- /Applications/Lookhere.app is 0.3.5 (VERSION and Info.plist), NOT running (pgrep only matched
+  Claude processes whose args contain the project path).
+- ~/Library/Application Support/Lookhere/config.json did not exist, so no backup was needed.
+- Data snapshot: recordings/ = 5 folders (2026-11-12_103541 ... _183517), sha1 of all files
+  63b520697b9c89ee994fe60f842fe7cac6801db6.
+
+STEP 3 Old 0.3.8 test copy: PASS
+- gh release download v0.3.8 -R younggovita/lookhere -p "*.dmg*": dmg 119761204 bytes, shasum -c OK
+- Mounted, ditto Lookhere.app -> ~/Desktop/lookhere-1.0.0-test/app/Lookhere.app, unmounted.
+- Copy: VERSION 0.3.8, CFBundleIdentifier com.lookhere.app, codesign --deep --strict OK,
+  spctl accepted, source=Notarized Developer ID, origin Morgan Johnstone (UZR4NYVG7J).
+- xattr: com.apple.provenance only (gh downloads carry no quarantine, so no first-open prompt).
+
+STEP 4 0.3.8 sees the update: PASS
+- config.json = {"update_repo": "younggovita/lookhere-update-test"}; open <test app> at 13:48:08.
+- Log: 13:48:12 app started ... / 13:48:33 update available: 1.0.0 (21 s, the _update_loop 20 s
+  sleep). No macOS permission prompt blocked it. config.json was not rewritten by the app.
+
+STEP 5 Perform the update: PASS
+- updater.latest("younggovita/lookhere-update-test") -> version 1.0.0, name Lookhere-1.0.0-mac.dmg,
+  installer_url/sha256_url on the test repo; is_newer(info, "0.3.8") True.
+- updater.download(info): 24 s, SHA-256 verified, saved to $TMPDIR/lookhere-update-aq3exoy0/.
+- _install_mac reproduced line for line (script calls updater.TEAM_REQ and updater._SWAP) with
+  app = test app path, pid = test app pid 98777:
+    hdiutil attach rc 0 (stderr: deprecation warning for "attach -nobrowse -readonly -mountpoint",
+      macOS 27 wants "diskutil image attach"; harmless today, check=True only looks at rc)
+    ditto to app/.Lookhere-update.app rc 0
+    old app signed by team UZR4NYVG7J: True -> staged codesign --verify --deep --strict -R TEAM_REQ rc 0
+    staged VERSION 1.0.0; hdiutil detach ok; swap script started (start_new_session)
+- Quit the test app the way the menu does (an AppleEvent quit; Tk exits like root.destroy):
+  osascript quit at 13:49:29, process gone ~2 s later.
+- Swap result: app/ holds only Lookhere.app (staged copy gone), VERSION 1.0.0, Info.plist 1.0.0.
+- Relaunched by itself: new pid 98934 from the test path; log 13:49:33 app started (3 s after quit).
+- 1.0.0 then ran its 20 s cleanup: $TMPDIR lookhere-update-* count 0 (installer removed); no
+  "update available" or "update check failed" logged (1.0.0 sees itself as current).
+- codesign --verify --deep --strict OK; team requirement OK; spctl -a -vv: accepted,
+  source=Notarized Developer ID, origin=Developer ID Application: Morgan Johnstone (UZR4NYVG7J).
+  xattr on the new app: com.apple.macl, com.apple.provenance (no quarantine).
+- Data kept: config.json unchanged; recordings/ same 5 folders, same sha1 63b52069...
+- update.log: the swap script printed nothing (success path is silent). Note: run from source,
+  paths.DATA is the repo folder, so my reproduction logged to the repo's (gitignored, empty)
+  update.log; in the built app it goes to ~/Library/Application Support/Lookhere/update.log.
+
+STEP 6 Cleanup: PASS
+- Quit the test 1.0.0 (osascript by path); no Lookhere running.
+- Deleted ~/Desktop/lookhere-1.0.0-test/app and old/. Deleted config.json (there was none before).
+- User's own Lookhere was not running before, so not restarted. /Applications/Lookhere.app untouched (0.3.5).
+- Left: ~/Desktop/lookhere-1.0.0-test/Lookhere-1.0.0-mac.dmg + .sha256. No leftover mounts.
+- Removed my empty mount folders (/tmp/lh-old.*, $TMPDIR/lookhere-dmg-ia9ewmbf).
+
+RISKS FOR A REAL USER WITH THE APP IN /Applications (not live-tested; analysis + checks)
+1. Write permission: /Applications is root:admin 775. Morgan's account is admin and his
+   /Applications/Lookhere.app is owned by him, so ditto and both mv's work. A standard (non-admin)
+   account can't write there: ditto fails first -> "Can't write to /Applications", nothing changed,
+   old app keeps running. Safe failure, but no admin-prompt fallback.
+2. App Management privacy (macOS 13+): replacing an app bundle is allowed for an app signed by the
+   same team (the swap script is Lookhere's child, so Lookhere is the responsible process). My test
+   ran the swap from the terminal and on ~/Desktop, so this exact path was NOT exercised. If macOS
+   ever blocked it, the first mv fails and the script still opens the old app (no update, no loss).
+3. Translocation / running from the dmg: _install_mac refuses ("Move Lookhere into Applications
+   first") when the path contains /AppTranslocation/ or starts with /Volumes/. Not reproduced here
+   (no quarantined copy, no clicking). A user who dragged to /Applications in Finder is not translocated.
+4. Quarantine: Python's urllib doesn't set com.apple.quarantine, so the swapped-in app opens without
+   a "downloaded from the internet" prompt; Gatekeeper still accepts it (notarised). The dmg is not
+   stapled (see build report), so the first launch of a FRESH download needs internet; the update
+   path itself does not trigger that check.
+5. Quit timing: the swap script waits at most 60 s (300 x 0.2 s) for the old pid. If quitting takes
+   longer (e.g. a long cancel), it prints "update not applied", deletes the staged copy and does
+   NOT reopen Lookhere: once the slow quit finishes, the user has no Lookhere running and still the
+   old version (not data loss, just a silent non-update). Here the quit took ~2 s.
+6. Minor leak: _install_mac's mkdtemp mount folder ($TMPDIR/lookhere-dmg-*) is never removed after
+   detach. 8 older empty ones (Nov 13 - Dec 3) remain in this Mac's $TMPDIR from earlier runs/builds
+   (left alone; not mine). Empty dirs, no space cost.
+7. hdiutil "attach -mountpoint" deprecation on macOS 27 (see step 5). Works now; would break the
+   update if Apple removes the flag.
+
+Rules kept: command line only, no clicking or desktop control, real repo download-only, no tags,
+no main, no tokens or passwords written anywhere.

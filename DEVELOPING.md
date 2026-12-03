@@ -55,15 +55,23 @@ on a PC with an NVIDIA GPU and the `nvidia-*-cu12` CUDA wheels installed (not in
 
 ## Building and releasing
 ```
-venv\Scripts\python.exe build.py --bump --test --publish --notes "What changed"
+venv\Scripts\python.exe build.py --bump --test           (raise the version, build, test)
+git commit -am "Version x.y.z" && git push
+venv\Scripts\python.exe build.py --test --publish --notes "What changed"
 ```
+- `--publish` refuses to run with `--bump`, uncommitted changes or an unpushed commit: the release
+  tag and the Mac build both come from the commit on GitHub.
 - `--bump` raises the version; `--test` installs the new installer into a temp folder, runs the
   self-test from the installed copy and uninstalls it; `--publish` creates GitHub release
   `v<version>` (repo in `release.json`) as a draft with the installer and its SHA-256, or adds the
   files to that draft if it already exists.
-- Mac: `venv/bin/python build.py --mac --test --publish` on a Mac, for the same version, adds the
-  `.dmg` to the same draft. Whichever platform uploads second makes the release live: `--publish`
-  publishes the draft once it holds both an `.exe` and a `.dmg`. Releases are immutable once
+- Mac: the Windows `--publish` then starts the **Mac build** workflow
+  (`.github/workflows/mac-build.yml`) on GitHub's Apple Silicon runner. It builds the same commit,
+  signs and notarises it (secrets `MAC_CERT_P12`, `MAC_CERT_PASSWORD`, `ASC_KEY_P8`, `ASC_KEY_ID`,
+  `ASC_ISSUER`), runs the self-test and adds the `.dmg` to the draft, which makes the release live
+  (about 30 minutes). Run it by hand from the Actions tab with publish off for a test build.
+  `LOOKHERE_NO_MAC_CI=1` skips it; then `venv/bin/python build.py --mac --test --publish` on a Mac
+  does the same job. `--publish` publishes the draft once it holds both an `.exe` and a `.dmg`. Releases are immutable once
   published (repo setting), so nothing can be added or swapped after that.
 - Installed copies check the latest release at startup and every 3 hours, offer "Update to x.y.z",
   download it, check its SHA-256, install (keeping recordings and settings) and restart. The

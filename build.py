@@ -37,6 +37,23 @@ def run(cmd, **kw):
     subprocess.run(cmd, check=True, cwd=HERE, **kw)
 
 
+def git(*a):
+    return subprocess.run(["git", *a], cwd=HERE, capture_output=True, text=True)
+
+
+def check_publishable(bump):
+    """--publish ships what's on GitHub: the release tag points at HEAD, and the Mac build on GitHub
+    builds HEAD. So the version bump and every change must be committed and pushed first."""
+    if bump:
+        sys.exit("--bump with --publish: bump VERSION, commit and push it, then run --publish without --bump")
+    dirty = git("status", "--porcelain", "--untracked-files=no").stdout.strip()
+    if dirty:
+        sys.exit("--publish needs every change committed and pushed first:\n" + dirty)
+    git("fetch", "-q", "origin")
+    if "origin/" not in git("branch", "-r", "--contains", "HEAD").stdout:
+        sys.exit("--publish: this commit isn't on GitHub yet (git push first)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bump", action="store_true")
@@ -48,6 +65,8 @@ def main():
     if args.mac != (sys.platform == "darwin"):
         sys.exit("--mac builds the Mac app on a Mac; on Windows build without it")
 
+    if args.publish:
+        check_publishable(args.bump)
     vfile = os.path.join(HERE, "VERSION")
     version = open(vfile, encoding="utf-8").read().strip()
     if args.bump:
@@ -144,6 +163,9 @@ def publish(files, version, notes):
     else:
         run(["gh", "release", "upload", tag, *upload, "--repo", repo, "--clobber"])
         body = json.loads(found.stdout).get("body") or ""
+        if notes and notes.strip() != body.strip() and not mac:  # the Windows notes are the release notes
+            run(["gh", "release", "edit", tag, "--repo", repo, "--notes", notes])
+            body = notes
         if mac and MAC_NOTES not in body:
             run(["gh", "release", "edit", tag, "--repo", repo, "--notes", (body + "\n\n" + MAC_NOTES).strip()])
     state = json.loads(subprocess.run(["gh", "release", "view", tag, "--repo", repo, "--json", "isDraft,assets"],
@@ -156,6 +178,18 @@ def publish(files, version, notes):
     elif state["isDraft"]:
         print("Uploaded %s to draft %s %s; it goes live when the other platform publishes"
               % (", ".join(os.path.basename(p) for p in files), repo, tag))
+        if not mac and not os.environ.get("LOOKHERE_NO_MAC_CI"):
+            # GitHub's Mac runner builds, notarises and tests the dmg from this same commit, then
+            # adds it to the draft, which makes the release live (.github/workflows/mac-build.yml).
+            head = git("rev-parse", "HEAD").stdout.strip()
+            cmd = ["gh", "workflow", "run", "mac-build.yml", "--repo", repo, "--ref", "main",
+                   "-f", "sha=" + head, "-f", "version=" + version, "-f", "publish=true"]
+            if not head or subprocess.run(cmd, cwd=HERE).returncode != 0:
+                print("\nCouldn't start the Mac build. The draft is waiting for the dmg: run\n  %s\n"
+                      "or build it on the Mac (build.py --mac --test --publish)." % " ".join(cmd))
+            else:
+                print("Started the Mac build: https://github.com/%s/actions/workflows/mac-build.yml "
+                      "(about 30 minutes; the release goes live when it finishes)" % repo)
     else:
         print("Published %s to %s %s" % (", ".join(os.path.basename(p) for p in files), repo, tag))
 

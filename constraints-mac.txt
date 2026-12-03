@@ -1,0 +1,5 @@
+# The Mac CI build (.github/workflows/mac-build.yml) installs with these, so a release isn't built
+# against whatever came out that day. Versions are the ones the MacBook-built 1.0.0 shipped with.
+ctranslate2==4.8.4
+onnxruntime==1.31.1
+mlx==0.32.5

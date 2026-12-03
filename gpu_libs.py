@@ -142,13 +142,36 @@ def _lock():
             return path
         except FileExistsError:
             try:
-                if time.time() - os.path.getmtime(path) > LOCK_STALE_SECONDS:
+                with open(path, encoding="ascii", errors="replace") as fh:
+                    owner = fh.read().strip()
+                # stale: over 3 hours old, or its Lookhere has quit (closed, or replaced by an update)
+                if time.time() - os.path.getmtime(path) > LOCK_STALE_SECONDS or not _alive(owner):
                     os.remove(path)
                     continue
             except OSError:
                 pass
             return None
     return None
+
+
+def _alive(pid):
+    """True if a process with this id is running (unknown or unreadable counts as running)."""
+    try:
+        pid = int(pid)
+    except ValueError:
+        return True
+    if pid == os.getpid():
+        return True
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return k32.GetLastError() == 5  # access denied: it exists
+    try:
+        code = ctypes.c_ulong()
+        return not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value == 259  # STILL_ACTIVE
+    finally:
+        k32.CloseHandle(h)
 
 
 def ensure(progress=lambda frac: None, log=print):

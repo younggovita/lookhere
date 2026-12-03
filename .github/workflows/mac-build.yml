@@ -62,6 +62,9 @@ jobs:
           security set-keychain-settings -lut 7200 "$KC"
           security unlock-keychain -p "$KC_PW" "$KC"
           security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          # Apple's Developer ID intermediate, so codesign can build the chain
+          curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/g2.cer"
+          security import "$RUNNER_TEMP/g2.cer" -k "$KC" || true
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PW" "$KC" > /dev/null
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           rm -f "$RUNNER_TEMP/cert.p12"
@@ -79,17 +82,9 @@ jobs:
           printf '{"key": "%s", "key_id": "%s", "issuer": "%s"}' "$HOME/.appstoreconnect/notary.p8" "$KEY_ID" "$ISSUER" \
             > ~/.appstoreconnect/lookhere-notary.json
 
-      - name: Screen and mic permission for the self-test
-        # Hosted runners allow writing the TCC databases; the self-test records the screen and mic
-        # as com.lookhere.app, like a tester's Mac after they click Allow.
-        run: |
-          for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
-            for svc in kTCCServiceScreenCapture kTCCServiceMicrophone; do
-              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags, last_modified) VALUES ('$svc', 'com.lookhere.app', 0, 2, 3, 1, 'UNUSED', 0, strftime('%s','now'));" || true
-            done
-          done
-
       - name: Build and test
+        env:
+          LOOKHERE_CI_NO_SCREEN: "1"  # runners can't grant Screen Recording (build_mac.test)
         run: venv/bin/python build.py --mac --test
 
       - name: Publish

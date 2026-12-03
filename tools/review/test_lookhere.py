@@ -400,25 +400,75 @@ class RecorderNoMic(Tmp):
         r.stop()
 
 
-class LongRecordingMemory(Tmp):
-    """process.mono_audio on a long recording. Measures peak memory on a short synthetic recording
-    and scales it: a multi-hour talk must not need more than MAX_GB of RAM to build."""
-    MAX_GB = 1.5
-    HOURS = 3
-    MINUTES_MEASURED = 5
+class MonoAudioSameAsBefore(Tmp):
+    """process.mono_audio reads in blocks now; its result must equal the whole-file version it replaced."""
 
-    def test_mono_audio_memory_scales_sanely(self):
+    @staticmethod
+    def whole_file(src):
         import numpy as np
         import soundfile as sf
-        rec = os.path.join(self.tmp, "rec")
+        data, sr = sf.read(src, dtype="float32", always_2d=True)
+        if len(data) == 0:
+            return None
+        ch = int(np.argmax(np.sqrt((data ** 2).mean(axis=0))))
+        x = data[:, ch]
+        n = int(len(x) * 16000 / sr)
+        return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
+
+    def test_matches_for_odd_lengths_rates_channels_and_block_sizes(self):
+        import numpy as np
+        import soundfile as sf
+        import process
+        rng = np.random.default_rng(7)
+        saved = process.AUDIO_BLOCK
+        self.addCleanup(setattr, process, "AUDIO_BLOCK", saved)
+        for sr in (48000, 44100, 16000, 8000):
+            for ch in (1, 2, 6):
+                for frames in (0, 1, 2, 5, 100, 4097, sr + 13):
+                    rec = os.path.join(self.tmp, "r%d_%d_%d" % (sr, ch, frames))
+                    os.makedirs(rec)
+                    src = os.path.join(rec, "audio.wav")
+                    x = rng.standard_normal((frames, ch)).astype("float32") * 0.1
+                    if ch > 1:
+                        x[:, ch - 1] *= 3  # the loud channel is not the first
+                    sf.write(src, x, sr, subtype="PCM_16")
+                    want = self.whole_file(src)
+                    for block in (1 << 20, 4096, 777):
+                        process.AUDIO_BLOCK = block
+                        got = process.mono_audio(rec)
+                        label = "sr=%d ch=%d frames=%d block=%d" % (sr, ch, frames, block)
+                        if want is None:
+                            self.assertIsNone(got, label)
+                        else:
+                            self.assertEqual(got.dtype, np.float32, label)
+                            self.assertEqual(len(got), len(want), label)
+                            if len(want):
+                                self.assertLess(float(np.abs(got - want).max()), 1e-5, label)
+
+    def test_no_file(self):
+        import process
+        self.assertIsNone(process.mono_audio(self.tmp))
+
+
+class LongRecordingMemory(Tmp):
+    """process.mono_audio on a long recording: peak memory measured on two short synthetic recordings
+    (2 and 8 minutes, 48 kHz stereo) and projected from the slope to HOURS. A multi-hour talk must stay
+    under MAX_GB (the 16 kHz mono result alone is ~0.7 GB for 3 h)."""
+    MAX_GB = 1.5
+    HOURS = 3
+    SHORT, LONG = 2, 8  # minutes
+
+    def measure(self, minutes):
+        import numpy as np
+        import soundfile as sf
+        rec = os.path.join(self.tmp, "rec%d" % minutes)
         os.makedirs(rec)
         sr, ch = 48000, 2
-        n = self.MINUTES_MEASURED * 60 * sr
         rng = np.random.default_rng(1)
         with sf.SoundFile(os.path.join(rec, "audio.wav"), "w", samplerate=sr, channels=ch, subtype="PCM_16") as f:
-            for _ in range(self.MINUTES_MEASURED):
+            for _ in range(minutes):
                 f.write((rng.standard_normal((60 * sr, ch)) * 0.05).astype("float32"))
-        # measure in a child so this process's own memory doesn't count
+        # measured in a child so this process's own memory doesn't count
         child = (
             "import os,sys,ctypes,ctypes.wintypes as wt\n"
             "sys.path.insert(0, %r)\n"
@@ -439,16 +489,19 @@ class LongRecordingMemory(Tmp):
             "a=process.mono_audio(%r)\n"
             "print(peak()-base, len(a))\n"
         ) % (APP, rec)
-        if os.name != "nt":
-            self.skipTest("Windows-only memory probe")
         r = subprocess.run([sys.executable, "-I", "-c", child], capture_output=True, text=True, timeout=300)
         self.assertEqual(r.returncode, 0, r.stderr[-500:])
-        peak = int(r.stdout.split()[0])
-        per_minute = peak / self.MINUTES_MEASURED
-        projected = per_minute * 60 * self.HOURS / 1e9
+        return int(r.stdout.split()[0])
+
+    @unittest.skipUnless(os.name == "nt", "Windows-only memory probe")
+    def test_mono_audio_memory_scales_sanely(self):
+        p1, p2 = self.measure(self.SHORT), self.measure(self.LONG)
+        slope = (p2 - p1) / (self.LONG - self.SHORT)  # bytes per recorded minute
+        projected = (p2 + slope * (self.HOURS * 60 - self.LONG)) / 1e9
         self.assertLess(projected, self.MAX_GB,
-                        "mono_audio peaks at %.0f MB for %d min stereo 48 kHz, projecting to %.1f GB for %d h (limit %.1f GB)"
-                        % (peak / 1e6, self.MINUTES_MEASURED, projected, self.HOURS, self.MAX_GB))
+                        "mono_audio peaks at %.0f MB (%d min) and %.0f MB (%d min) of 48 kHz stereo: %.0f MB per minute, "
+                        "projecting to %.1f GB for %d h (limit %.1f GB)"
+                        % (p1 / 1e6, self.SHORT, p2 / 1e6, self.LONG, slope / 1e6, projected, self.HOURS, self.MAX_GB))
 
 
 if __name__ == "__main__":

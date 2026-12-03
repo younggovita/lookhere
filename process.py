@@ -44,19 +44,40 @@ def fmt(t):
     return "%d:%02d" % (t // 60, t % 60)
 
 
+AUDIO_BLOCK = 1 << 20  # frames read at a time when preparing the voice track
+
+
 def mono_audio(rec_dir):
     """Pick the loudest channel (audio interfaces often put the mic on input 1 only)."""
     src = os.path.join(rec_dir, "audio.wav")
     if not os.path.exists(src):
         return None
-    data, sr = sf.read(src, dtype="float32", always_2d=True)
-    if len(data) == 0:
-        return None
-    ch = int(np.argmax(np.sqrt((data ** 2).mean(axis=0))))
-    x = data[:, ch]
-    # Whisper wants 16 kHz mono float32; passing an array skips PyAV decoding.
-    n = int(len(x) * 16000 / sr)
-    return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
+    # Read in blocks: a long recording (48 kHz stereo is ~690 MB an hour as float32) must not need
+    # several copies of itself in memory at once to be built.
+    with sf.SoundFile(src) as f:
+        total, sr = f.frames, f.samplerate
+        if total == 0:
+            return None
+        energy = np.zeros(f.channels, np.float64)
+        for block in f.blocks(blocksize=AUDIO_BLOCK, dtype="float32", always_2d=True):
+            energy += np.square(block, dtype=np.float64).sum(axis=0)
+        ch = int(np.argmax(energy))
+        # Whisper wants 16 kHz mono float32; passing an array skips PyAV decoding.
+        n = int(total * 16000 / sr)
+        out = np.empty(n, np.float32)
+        step = (total - 1) / (n - 1) if n > 1 else 0.0  # the sample positions np.linspace(0, total - 1, n) gives
+        per_block = max(1, int(AUDIO_BLOCK * 16000 / sr))
+        for j0 in range(0, n, per_block):
+            j1 = min(n, j0 + per_block)
+            pos = np.arange(j0, j1, dtype=np.float64) * step
+            if j1 == n and n > 1:
+                pos[-1] = total - 1
+            a = int(pos[0])
+            b = min(total, int(pos[-1]) + 2)  # one sample past the last position: the interpolation reads it
+            f.seek(a)
+            x = f.read(b - a, dtype="float32", always_2d=True)[:, ch]
+            out[j0:j1] = np.interp(pos - a, np.arange(len(x)), x)
+        return out
 
 
 def _metal():

@@ -178,6 +178,16 @@ def test(dmg):
     result = json.load(open(result_file, encoding="utf-8"))
     print(json.dumps(result, indent=1))
     print("self-test took %.0fs" % (time.monotonic() - T))
-    if not result.get("ok"):
+    ok = result.get("ok")
+    if not ok and os.environ.get("LOOKHERE_CI_NO_SCREEN") and not result.get("video_live"):
+        # GitHub's Mac runners can't grant Screen Recording, so ScreenCaptureKit never starts there.
+        # Everything else (the worker, the paste, the notes, the preview from the fallback frames)
+        # must still pass; the live screen capture is checked on a real Mac.
+        files = result.get("files", {})
+        ok = (result.get("worker_exit") == 0 and files.get("preview.mp4", 0) > 10000 and "review.md" in files
+              and "message.txt" in files and result.get("paste_seconds") is not None and result.get("frames", 0) > 0)
+        if ok:
+            print("NOTE: no Screen Recording permission on this machine; live screen capture not tested")
+    if not ok:
         sys.exit("self-test FAILED")
     print("self-test passed, test copy removed")

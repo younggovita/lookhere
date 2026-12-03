@@ -46,6 +46,10 @@ For the independent reviewer that checks Lookhere before Morgan sees it. Use the
 - `publish_sim.ps1` (PowerShell tool; runs `publish_sim.py`): replays build.publish() with gh and git
   stubbed in-process, so no release is touched. Scenarios: Windows-first then Mac CI; Mac CI with no draft
   then Windows (whose notes win?); Mac CI on a VERSION whose release is already live.
+- `publish_guard_sim.ps1` (PowerShell tool; runs `publish_guard_sim.py`): build.py's --publish guards with REAL git
+  in a temp clone (origin = temp bare repo; %TEMP%\lookhere-guardsim) plus publish() with gh stubbed: bump+publish,
+  dirty tree, untracked file, unpushed commit, other branch; draft with other notes, MacBook-dmg-first then Windows,
+  failed workflow dispatch, CI Mac onto the Windows draft. Delete %TEMP%\lookhere-guardsim afterwards.
 - `cmp_dmg_lists.py <list_a> <list_b>`: diff two dmgs from Windows. Make the lists with
   `7z l -slt <dmg> > list.txt` (7z is on PATH); extract one file with `7z e -o<dir> <dmg> 'Lookhere.app\Contents\Info.plist'`.
 - Mac CI runs: `gh run view <id> --repo younggovita/lookhere --log`, artifact via `gh run download <id> --dir <scratch>`.

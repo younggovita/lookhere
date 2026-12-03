@@ -15,6 +15,8 @@ INSTALL
    untick it if you'd rather start it yourself.
 4. The first time it opens, Lookhere downloads its speech model (about 460 MB). A small
    bar at the top of the screen shows this. It only happens once.
+   On a PC with an NVIDIA graphics card it then also fetches a faster voice model in the
+   background (about 2 GB, once). You can record while it downloads.
 
 You need Windows 10 or 11 (64-bit). A microphone is what makes it useful, but without one
 Lookhere still records the screen.
@@ -28,7 +30,7 @@ HOW TO USE IT
 4. A few seconds later it's on your clipboard. Click into your AI chat and press Ctrl+V.
 
 While recording:
-  Ctrl+Alt+P   pause and resume (paused parts are cut out of the video you paste)
+  Ctrl+Alt+P   pause and resume (paused parts are left out)
   Ctrl+Alt+M   draw on the screen (or click the pencil on the bar), drag to draw
   Esc Esc      press Esc twice to cancel and throw the recording away (one Esc only warns)
 
@@ -44,8 +46,11 @@ Lookhere lives in the system tray (bottom right, you may need to click the ^ arr
 GOOD TO KNOW
 - Your recordings stay on your PC. Nothing is uploaded unless you paste it somewhere.
 - Lookhere only goes online to check for a new version (a few times a day) and, once, to
-  download its speech model. No accounts, no tracking.
-- Anything on your screen while recording is in the video, so close private stuff first.
+  download its speech models. No accounts, no tracking.
+- When a new version is out, Lookhere tells you. Right-click the tray icon, then "Update to",
+  and it installs itself and restarts.
+- Anything on your screen while recording can end up in the pictures and the video, so close
+  private stuff first.
 - It understands spoken English only for now. The video works in any language.
 - Recordings older than 30 days are deleted automatically (and for good).
 - If your voice isn't picked up: right-click the tray icon > Settings > Microphone > Test.
@@ -69,8 +74,9 @@ is what makes it useful, but Lookhere records the screen without one.
    let Lookhere use the microphone (click Allow) and record the screen (open System
    Settings and switch Lookhere on under Screen & System Audio Recording). Then quit
    Lookhere from its menu and open it again. Updates keep these permissions.
-4. The first time it opens, Lookhere downloads its speech model (about 460 MB). It only
-   happens once.
+4. The first time it opens, Lookhere downloads its speech model (about 460 MB), then a
+   faster one that runs on the Mac's graphics chip (about 1.6 GB, in the background). It
+   only happens once.
 
 On a Mac the shortcuts use Ctrl+Option instead of Ctrl+Alt (Ctrl+Option+H to record),
 and you paste with Cmd+V. When an update is out, click the menu bar icon, then "Update to".

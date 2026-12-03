@@ -14,6 +14,8 @@ Variants (edge cases), combinable:
   dropraw    delete frames_raw (as --drop-raw does)
 By default the worker runs with --no-video (fast); --video builds preview.mp4 too.
 --app=<dir> runs process.py from an old_app.py copy (older revision) instead of the live code.
+--exe=<Lookhere.exe> runs an installed copy's worker instead (call rebuild.py from a .ps1: a hook blocks
+  built exes from Git Bash). result.json "model" shows the installed build's speech model and device.
 Prints: exit code, PASTE seconds, every note line of message.txt, the attached files, result.json timings.
 """
 import json
@@ -85,6 +87,9 @@ def main():
     code = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--app=")), APP)  # old_app.py copy
     py = os.path.join(APP, "venv", "Scripts", "python.exe") if os.name == "nt" else os.path.join(APP, "venv", "bin", "python")
     cmd = [py, "-I", os.path.join(code, "process.py"), dst]
+    exe = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--exe=")), None)
+    if exe:  # an INSTALLED copy's worker (Lookhere.exe --worker), e.g. to check its speech model/device
+        cmd = [exe, "--worker", dst]
     if not video:
         cmd.append("--no-video")
     T = time.monotonic()

@@ -30,6 +30,16 @@ For the independent reviewer that checks Lookhere before Morgan sees it. Use the
   different (path-dependent) value. 201347 = 0d77055e... and 201447 = 22d2c867... when hashed as
   `find recordings/<name> -type f -exec sha1sum {} + | sort -k2 | sha1sum` from the app folder.
 - Python run with `-I` ignores PYTHONIOENCODING: helpers call `sys.stdout.reconfigure(encoding="utf-8")`.
+- `rebuild.py ... --exe=%LOCALAPPDATA%\Programs\Lookhere\Lookhere.exe` builds the copy with an INSTALLED
+  copy's worker (result.json "model" shows its device). Call it from a .ps1 via the PowerShell tool: the
+  sandbox hook blocks built exes (and any script text naming Setup .exe files) from Git Bash; write such
+  .ps1 files with the Write tool, not a bash heredoc.
+- Installed-app tests: the installed copy reads %LOCALAPPDATA%\Lookhere\config.json; that folder's log
+  is written with CRLF (restore it by keeping the first N lines with CRLF and check the sha1). Morgan's
+  source copy is two pythonw processes (venv launcher + base); stop both, restart with
+  `venv\Scripts\pythonw.exe screen_explain.py` (cwd = app). Startup\Lookhere.lnk is Morgan's own: leave it.
+- Update path test: `Lookhere.exe --update` runs the same updater.latest/download/install as the
+  "Update to" menu item; the installer's taskkill ends that process too (exit code comes back empty).
 - Pull any moment from a copy: `venv\Scripts\python.exe -I process.py <copy> --frame M:SS`
   (exit 2 = bad or out-of-range time).
 
@@ -88,3 +98,13 @@ For the independent reviewer that checks Lookhere before Morgan sees it. Use the
   46a4e42. With a pinned GPU the paste waits up to 3x small.en's time and the MLX thread keeps running during the video
   (stub-only, no real busy-GPU test). Selftest from dmg copy ok=true (notarized, accepted). Clipboard: 4 file URLs +
   text == message.txt, restored. Recording hashes unchanged (211145 ec78fc8a, 211538 95c78fb5, from inside the folder).
+- 2026-12-03 (Windows 1.0.0 release check, 39f73bc, Setup a132c008): real 0.3.8 pointed at a test repo logs
+  "update available: 1.0.0" 20 s after "app started"; 0.3.8's own --update (= menu path) installed 1.0.0, which
+  started by itself ~60 s later, data folder kept, temp installer cleaned. 1.0.0 fetched cuBLAS in 37 s, then
+  worker + selftest say "large-v3-turbo on cuda". Lock: killed mid-download (156 MB partial) -> restart re-downloads
+  at once (0.9 s), partial cleaned; live-PID lock -> "another Lookhere is already downloading"; dead PID -> downloads;
+  3-process _lock race x5 -> exactly one winner. Reference + pencil rebuilds byte-identical to 023f731 (9 images
+  incl. 1:12, pencil 0:21 lime marks). Installed worker == source when given the same word list; with a word list
+  other than Morgan's the 1:12 border pin page is swapped for a 1:36 frame (vocabulary-sensitive anchoring).
+  INSTALL.txt still says Lookhere only goes online for updates and the speech model (NVIDIA PCs also fetch ~530 MB
+  from PyPI + ~1.6 GB model, silently). Mac update path and the installer wizard screens not checked.

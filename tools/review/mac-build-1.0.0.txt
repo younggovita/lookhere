@@ -38,3 +38,6 @@ Build-log warnings (not failures)
 - hdiutil create deprecation notice
 
 Not done, as instructed: no publish, tag or release; main untouched.
+
+Note added after the build: while it ran, the PC pushed 39f73bc (gpu_libs.py: stale download lock).
+This dmg was built from 42f9767 and does NOT contain 39f73bc. A rebuild is needed to include it.

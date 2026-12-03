@@ -136,7 +136,7 @@ Chats can't watch a video, so Lookhere pastes what they can read:
 See [DEVELOPING.md](DEVELOPING.md).
 
 ## Credits
-- **Mahon** ([pastagotsauce](https://github.com/pastagotsauce)): his Lookhere v2 is where 0.4's paste comes
+- **Mahon** ([pastagotsauce](https://github.com/pastagotsauce)): his Lookhere v2 is where 1.0's paste comes
   from (timed notes plus a few key frames instead of a video), along with grouping speech into notes
   around page changes and running Whisper large-v3-turbo on a Mac's GPU with MLX.
 

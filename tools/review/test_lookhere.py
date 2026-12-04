@@ -55,7 +55,7 @@ class NotesText(unittest.TestCase):
         self.assertEqual(notes.group_notes([]), [])
         one = notes.group_notes([W("hello", 0.0, 0.4)])
         self.assertEqual(len(one), 1)
-        self.assertEqual(one[0]["text"], "hello")
+        self.assertEqual(one[0]["text"], "Hello")  # a note opens a sentence: capitalised
 
     def test_group_notes_long_talk_is_capped(self):
         words = [W("w%d" % i, i * 0.5, i * 0.5 + 0.4) for i in range(400)]  # 200 s of nonstop talk
@@ -87,6 +87,144 @@ class NotesText(unittest.TestCase):
         en = {"anchors": [{"kind": "click"}, {"kind": "click"}], "lo": 0, "hi": 10}
         self.assertIn("2 clicks", notes.silent_text(en, []))
         self.assertEqual(notes.silent_text({"anchors": [], "lo": 0, "hi": 1}, []), "(no talking)")
+
+
+def talk(text, start=0.0, step=0.4, pauses=None):
+    """Words of `text` one every `step` s; pauses = {word index: extra seconds before that word}."""
+    out, t = [], start
+    for i, w in enumerate(text.split()):
+        t += (pauses or {}).get(i, 0.0)
+        out.append(W(w, t, t + step * 0.8))
+        t += step
+    return out
+
+
+class CleanerNotes(unittest.TestCase):
+    def test_fillers_and_stutters_dropped_words_kept(self):
+        ws = talk("um so the the button uh is broken um.")
+        self.assertEqual(notes.clean_text(ws), "So the button is broken.")
+        self.assertEqual(len(ws), 9)  # the words (and their times) are untouched
+
+    def test_stutter_keeps_punctuation_and_real_repeats(self):
+        self.assertEqual(notes.clean_text(talk("it is is.")), "It is.")
+        self.assertEqual(notes.clean_text(talk("that, that one")), "That, that one")  # a deliberate repeat stays
+        self.assertEqual(notes.clean_text(talk("mid sentence"), capital=False), "mid sentence")
+        self.assertEqual(notes.clean_text(talk("that that is it")), "That that is it")  # can be meant
+        self.assertEqual(notes.clean_text(talk("I had had enough")), "I had had enough")
+        self.assertEqual(notes.clean_text(talk("no no no")), "No no no")
+        self.assertEqual(notes.clean_text(talk("um.")), "Um.")  # a note that was only a filler isn't emptied
+
+    def test_short_breath_mid_sentence_does_not_split(self):
+        # 8 s of words, a 2 s pause after "oval" (no punctuation), then the sentence goes on
+        ws = talk("second design will be this same oval", step=1.0) + \
+            talk("shape but we go floral with a crimped exterior line.", start=9.0, step=0.5)
+        out = notes.group_notes(ws)
+        self.assertEqual(len(out), 1, [n["text"] for n in out])
+
+    def test_pause_after_sentence_end_still_splits(self):
+        ws = talk("this is the first thing I want to say today.", step=0.8) + \
+            talk("and here is a second separate thought for you.", start=9.0, step=0.8)
+        out = notes.group_notes(ws)
+        self.assertEqual(len(out), 2)
+        self.assertTrue(out[1]["text"].startswith("And"))  # after a full stop: a new sentence, capitalised
+
+    def test_long_pause_splits_even_mid_sentence(self):
+        ws = talk("one two three four five six seven eight", step=1.0) + talk("nine ten eleven twelve", start=11.5)
+        self.assertEqual(len(notes.group_notes(ws)), 2)
+
+    def test_capped_note_splits_at_its_last_sentence_end(self):
+        ws = talk("a b c d e f g h i j k l m n o p q r s t. u v w x y z " + "x " * 40 + "end")
+        out = notes.group_notes(ws)  # 0.4 s a word: the 25 s cap falls mid-way through the second sentence
+        self.assertTrue(out[0]["text"].endswith("t."), out[0]["text"])
+        self.assertTrue(out[1]["text"].startswith("U v"), out[1]["text"])  # a new sentence: capitalised
+        self.assertEqual(sum(len(n["words"]) for n in out), len(ws))
+
+    def test_capped_note_without_sentence_end_splits_at_longest_pause(self):
+        ws = talk(" ".join("w%d" % i for i in range(80)), pauses={30: 0.8})  # 32 s, one 0.8 s pause
+        out = notes.group_notes(ws)
+        self.assertEqual(out[0]["words"][-1]["word"], "w29")
+        self.assertFalse(out[1]["text"][:1].isupper())  # mid-sentence: not capitalised
+
+
+class SmarterPicks(Tmp):
+    def frames(self, sizes, title="Shop - Google Chrome", t0=10.0, step=0.5):
+        out = []
+        for i, kb in enumerate(sizes):
+            name = "f%02d.jpg" % i
+            with open(os.path.join(self.tmp, "frames_raw", name), "wb") as fh:
+                fh.write(b"x" * kb * 1000)
+            out.append({"file": name, "t": t0 + i * step, "kind": "change", "monitor": 1, "window": title})
+        return out
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.tmp, "frames_raw"))
+
+    def test_settle_waits_for_the_page_to_draw(self):
+        fr = self.frames([120, 250, 255, 300, 400, 410, 405])
+        t = notes.settle({"t": 10.0, "kind": "page"}, fr, [], self.tmp)
+        self.assertEqual(t, 12.0)  # first frame with >= 90% of the most detailed one (410 kB)
+
+    def test_settle_stops_at_the_next_click_and_page(self):
+        fr = self.frames([120, 250, 255, 300, 400, 410, 405])
+        self.assertEqual(notes.settle({"t": 10.0, "kind": "page"}, fr, [{"t": 11.2}], self.tmp), 10.5)
+        fr[4]["window"] = "Other page"
+        self.assertLessEqual(notes.settle({"t": 10.0, "kind": "page"}, fr, [], self.tmp), 11.5)
+
+    def test_settle_never_goes_back_and_copes_with_nothing(self):
+        self.assertEqual(notes.settle({"t": 5.0, "kind": "page"}, [], [], self.tmp), 5.0)
+        fr = self.frames([400, 120])
+        self.assertEqual(notes.settle({"t": 10.0, "kind": "page"}, fr, [], self.tmp), 10.0)
+
+    def test_pick_spread_skips_same_screen(self):
+        stars = [{"t": float(i), "kind": "word", "strong": True, "scr": i % 3} for i in range(6)]
+        same = lambda a, b: a["scr"] == b["scr"]  # noqa: E731
+        got = notes.pick_spread(stars, 5, same)
+        self.assertEqual(len(got), 3)
+        self.assertEqual(len({a["scr"] for a in got}), 3)
+        self.assertEqual(len(notes.pick_spread(stars, 5)), 5)  # without the check: as before
+
+    def test_same_screen_signature(self):
+        from PIL import Image
+        a, b, c = (os.path.join(self.tmp, n) for n in ("a.jpg", "b.jpg", "c.jpg"))
+        Image.new("RGB", (320, 180), (200, 200, 200)).save(a)
+        Image.new("RGB", (320, 180), (202, 200, 200)).save(b)
+        Image.new("RGB", (320, 180), (40, 40, 40)).save(c)
+        sa, sb, sc = (notes.signature(p) for p in (a, b, c))
+        self.assertTrue(notes.same_screen(sa, sb))
+        self.assertFalse(notes.same_screen(sa, sc))
+        self.assertIsNone(notes.signature(os.path.join(self.tmp, "missing.jpg")))
+        self.assertFalse(notes.same_screen(sa, None))
+
+    def test_paste_lines_name_their_image(self):
+        a1 = {"t": 20.0, "kind": "word", "label": '"this"', "attached": 1, "window": "Pin on Embosser - Google Chrome"}
+        a2 = {"t": 40.0, "kind": "page", "label": "page: x", "star": "x", "same_as": 1}
+        ens = [{"kind": "note", "note": {"start": 18.0, "text": "Like this one."}, "lo": 0, "hi": 30, "anchors": [a1]},
+               {"kind": "note", "note": {"start": 38.0, "text": "Same again."}, "lo": 30, "hi": 50, "anchors": [a2]}]
+        text = notes.paste_text(ens, "x", 60, 1, 2, "r.md", "p.mp4", [])
+        self.assertIn('[0:18] Like this one.  [image 1 · 0:20 · where I said "this" · on "Pin on Embosser"]', text)
+        self.assertIn("[0:38] Same again.  [same screen as image 1]", text)
+
+    def test_window_at_and_short_title(self):
+        ws = [{"t": 0.0, "title": "(3) Inbox - Google Chrome"}, {"t": 10.0, "title": "Docs"}]
+        self.assertEqual(notes.short_title(notes.window_at(ws, 5)), "Inbox")
+        self.assertEqual(notes.window_at(ws, 10.1), "Docs")
+        self.assertIsNone(notes.window_at([], 1))
+        self.assertEqual(len(notes.short_title("x" * 200)), 60)
+
+
+@unittest.skipIf(se is None, "screen_explain failed to import")
+class PasteImagesSetting(unittest.TestCase):
+    def test_paste_images_reads_config_safely(self):
+        old = se.CONFIG.get("paste_images")
+        self.addCleanup(se.CONFIG.__setitem__, "paste_images", old)
+        for value, want in ((4, 4), (0, 0), ("15", 15), ("lots", 9), (None, 9), (-3, 0)):
+            se.CONFIG["paste_images"] = value
+            self.assertEqual(se.paste_images(), want, value)
+
+    def test_settings_choices_are_whole_numbers(self):
+        import settings
+        self.assertEqual([v for _, v in settings.PASTE_CHOICES], [0, 4, 9, 15])
 
 
 class PathsAndWorker(unittest.TestCase):

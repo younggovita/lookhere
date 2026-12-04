@@ -1,5 +1,5 @@
-"""Settings window (tray > Settings): microphone, theme, shortcuts, start with Windows and the
-recordings folder on one page, styled like History. Changes go through the app's event queue
+"""Settings window (tray > Settings): microphone, theme, screenshots per paste, shortcuts, start with
+Windows and the recordings folder on one page, styled like History. Changes go through the app's event queue
 (the same handlers the tray used), and the app calls refresh() after each one so the page shows
 the new value. Runs on the app's Tk thread.
 """
@@ -13,6 +13,7 @@ from history import Pill, hexc, palette, round_rect, tkfont
 
 _win = None
 W = 520  # card width (px)
+PASTE_CHOICES = (("Notes only", 0), ("4", 4), ("9", 9), ("15", 15))
 
 
 def open_window(app):
@@ -121,6 +122,17 @@ class SettingsWindow:
             on = se.CONFIG["theme"] == value
             Pill(row, label, (lambda v: lambda: put(("theme", v)))(value), p, p["card"],
                  "lime" if on else "plain").pack(side="left", padx=(0, 6))
+
+        # how many screenshots go with each paste (chats cap attachments: ChatGPT about 10 files)
+        card = self.card("Paste")
+        row = self.row(card, "Screenshots in each paste")
+        now = se.paste_images()
+        for label, value in reversed(PASTE_CHOICES):
+            Pill(row, label, (lambda v: lambda: put(("paste_images", v)))(value), p, p["card"],
+                 "lime" if now == value else "plain").pack(side="right", padx=(6, 0))
+        tk.Label(card, text="Notes only pastes just the timed notes. Most chats take about 10 files at once; "
+                            "the rest stay in review.md.", bg=hexc(p["card"]), fg=hexc(p["muted"]), font=tkfont(9),
+                 wraplength=W - 60, justify="left").pack(anchor="w", pady=(6, 0))
 
         # shortcuts: click Change, then press the new keys (the pill at the top asks)
         card = self.card("Shortcuts")

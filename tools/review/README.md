@@ -62,6 +62,15 @@ without saving and restoring (the live-clipboard test is the only one that may).
   reference recording (step 4, real speech model).
 - Pull any moment from a copy: `venv\Scripts\python.exe -I process.py <copy> --frame M:SS`
   (exit 2 = bad or out-of-range time).
+- `ui_shot.py settings <out.png> [--theme dark|light] [--paste-images N]` (Windows): a picture of the Settings
+  window WITHOUT recording the screen. The window is fully transparent from its first frame, never takes focus,
+  and Windows draws only it into a bitmap (PrintWindow). Mic names, the folder path and autostart are generic
+  stand-ins, so the picture can go in the public repo. A stub app: no tray, hotkeys, recorder or clipboard;
+  config.json is never written. For an older revision, copy ui_shot.py into an `old_app.py` copy's
+  tools\review\ and run it from there.
+- Paste checks worth repeating on any notes.py change: every attached image a different screen (`notes.signature`
+  + `notes.same_screen` over paste.json's images), note lines ending mid-sentence, and the frames picked for
+  "the page that opened" showing the page drawn (not grey placeholder boxes).
 
 - `publish_sim.ps1` (PowerShell tool; runs `publish_sim.py`): replays build.publish() with gh and git
   stubbed in-process, so no release is touched. Scenarios: Windows-first then Mac CI; Mac CI with no draft
@@ -154,3 +163,19 @@ without saving and restoring (the live-clipboard test is the only one that may).
   in chunks would be a design change (word timestamps across chunks): Morgan's call. Two runs of the same recording can
   differ in transcript/paste because the GPU and CPU speech models race: compare images/transcripts across runs only
   with that in mind (the reviewer's old-vs-new run happened to match).
+- 2026-12-04 (make-it-better-2 review, uncommitted on 274e0bc): new `fixed_words.py <code_dir> <copy> <words.json>
+  [--config=<json>]` runs process.py with ONE saved word list, so old_app vs new pastes differ only by code (the GPU/CPU
+  race otherwise varies). draw_cases.py now finds recordings and python from a worktree. Findings: merging the 1:00/1:10
+  notes leaves design 2 one star (1:02 = sparrows page, "this"); the 1:12 floral border pin page is no longer attached,
+  even at 15 images. 0:56 and 1:02 are both the sparrows page (kept: "this" cursor >200 px away). Pencil: "draw" moments
+  are de-duplicated as "same screen" (lime marks barely move the 96x54 signature): draw_cases two_notes/burst_spans now
+  attach only the earlier frame and drop the later marks (old code attached both). Morgan's real 201347 still has 0:21.
+  Fixed after: a note that clicks through to another screen gets a second star (1:14 floral page = image 5); draw
+  frames are never merged; cursors compared only between two pointing moments. Re-check those plus the reference case.
+- 2026-12-04 (make-it-better-2 re-check): both majors fixed. Reference rebuild (real race and fixed words vs 274e0bc): all
+  four designs attached, 9 images, incl. image 5 = 1:14 floral border pin page and 7 = 2:05 Lorena pin page drawn; the
+  "[same screen as image 2]" lines (2:04, 3:28, 3:37) really are the board. draw_cases: all five cases attach the same
+  frames as 274e0bc. Stutters "that that/had had/no no" kept; "um." stays "Um."; every anchor kind has a caption reason.
+  Left: "so so good" -> "So good" (so is in STUTTER); 111015 1:14 "this frame" folded into image 1 (same screen, known);
+  with another transcript a note can still split mid-sentence ("...same words on the outside. The" / "third design").
+  Tip: fixed_words.py and draw_cases need Windows paths (C:/...), not /c/... from Git Bash.

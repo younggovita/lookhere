@@ -446,6 +446,14 @@ def hotkey_label(spec):
     return "+".join(names.get(p.strip("<>"), p.strip("<>").upper()) for p in spec.lower().split("+"))
 
 
+def paste_images():
+    """Screenshots attached to each paste (config.json "paste_images"; 9 if it's missing or not a number)."""
+    try:
+        return max(0, int(CONFIG.get("paste_images", 9)))
+    except (TypeError, ValueError):
+        return 9
+
+
 def save_setting(key, value):
     """Write one setting into config.json (keeping the others) and into the live CONFIG."""
     try:
@@ -1453,6 +1461,11 @@ class App:
                                    "light": "Always light"}[ev[1]],
                           "Press %s to record" % self.hotkey_label, hold=2.5)
             self.settings_changed()
+        elif isinstance(ev, tuple) and ev[0] == "paste_images":
+            save_setting("paste_images", int(ev[1]))
+            self.settings_changed()
+            self.hud.show("done", "Notes only from now on" if not ev[1] else "%d screenshots per paste" % ev[1],
+                          "Takes effect from your next recording", hold=2.5)
         elif isinstance(ev, tuple) and ev[0] == "mic":
             if self.state == "idle":
                 if ev[1] is not None:

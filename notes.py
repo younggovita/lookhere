@@ -93,20 +93,62 @@ def _ends_sentence(w):
     return w["word"][-1:] in ".?!"
 
 
+def _ends_clause(w):
+    return w["word"][-1:] in ".?!,;:"
+
+
+FILLERS = {"um", "uh", "erm", "er", "uhm", "hmm", "mm", "mhm"}
+# words whose doubling is a stutter, never meant ("the the"); "that that", "had had", "no no" can be meant
+STUTTER = {"the", "a", "an", "i", "to", "and", "of", "in", "on", "it", "is", "we", "you", "so", "for", "with", "my"}
+
+
+def clean_text(words, capital=True):
+    """The words of a note as clean text: fillers ("um", "uh") and stutters ("the the") dropped, first
+    letter capitalised when the note starts a sentence. Stutters only of words never doubled on purpose. Only the text changes: the words and their times stay as heard."""
+    out = []
+    for w in words:
+        word = w["word"].strip()
+        bare = word.lower().strip(".,?!;:'\"-")
+        if bare in FILLERS:
+            if out and word[-1:] in ".?!" and out[-1][-1:] not in ".?!,;:":
+                out[-1] += word[-1]  # "...that out um." keeps its full stop
+            continue
+        if (out and out[-1][-1:].isalnum() and out[-1].lower() in STUTTER
+                and out[-1].lower() == word.lower().rstrip(".,?!;:")):
+            if word[-1:] in ".?!,;:":
+                out[-1] = word  # "the the." -> "the."
+            continue
+        out.append(word)
+    text = " ".join(out) or " ".join(w["word"] for w in words)  # a note that was only "um." stays as said
+    return text[:1].upper() + text[1:] if capital else text
+
+
 def group_notes(words, changes=()):
-    """Break on a pause >= 1 s once the note is >= 6 s, a sentence end once >= 12 s, or a page change
-    once >= 4 s; cap 25 s; fragments under 3 words join the nearer neighbour (if within 6 s)."""
+    """Notes end where a thought does: a sentence end once the note is >= 12 s, a pause >= 1 s once
+    >= 6 s if the last word ends a clause (else only a pause of 2.5 s+ or a note of 15 s+: a short breath
+    mid-sentence while clicking doesn't cut the sentence in two), or a page change once >= 4 s at a
+    clause end. Cap 25 s, split at the note's last sentence end when there is one. Fragments under 3
+    words join the nearer neighbour (if within 6 s)."""
     notes, cur = [], []
     ct = sorted(c["t"] for c in changes)
+    ci = 0
     for w in words:
         if cur:
             dur = cur[-1]["end"] - cur[0]["start"]
             gap = w["start"] - cur[-1]["end"]
-            paged = any(cur[-1]["start"] < t <= w["start"] for t in ct)
-            if ((gap >= 1.0 and dur >= 6) or (_ends_sentence(cur[-1]) and dur >= 12)
-                    or (paged and dur >= 4) or w["end"] - cur[0]["start"] > 25 or gap >= 6):
+            while ci < len(ct) and ct[ci] <= cur[-1]["start"]:
+                ci += 1
+            paged = ci < len(ct) and ct[ci] <= w["start"]
+            clause = _ends_clause(cur[-1])
+            if ((gap >= 1.0 and dur >= 6 and (clause or gap >= 2.5 or dur >= 15))
+                    or (_ends_sentence(cur[-1]) and dur >= 12)
+                    or (paged and dur >= 4 and clause) or gap >= 6):
                 notes.append(cur)
                 cur = []
+            elif w["end"] - cur[0]["start"] > 25:
+                k = _cap_split(cur)
+                notes.append(cur[:k + 1])
+                cur = cur[k + 1:]
         cur.append(w)
     if cur:
         notes.append(cur)
@@ -126,8 +168,23 @@ def group_notes(words, changes=()):
                 del notes[i]
                 continue
         i += 1
-    return [{"start": n[0]["start"], "end": n[-1]["end"], "text": " ".join(w["word"] for w in n), "words": n}
-            for n in notes]
+    return [{"start": n[0]["start"], "end": n[-1]["end"], "words": n,
+             "text": clean_text(n, capital=i == 0 or _ends_sentence(notes[i - 1][-1]))}
+            for i, n in enumerate(notes)]
+
+
+def _cap_split(cur):
+    """Where a note that hit the 25 s cap ends (index of its last word): its last sentence end, else its
+    longest pause (0.4 s+), else its last comma, at least 6 s in; else just before the next word."""
+    ok = [k for k in range(len(cur) - 1) if cur[k]["end"] - cur[0]["start"] >= 6]
+    ends = [k for k in ok if _ends_sentence(cur[k])]
+    if ends:
+        return ends[-1]
+    gap, k = max(((cur[k + 1]["start"] - cur[k]["end"], k) for k in ok), default=(0, None))
+    if gap >= 0.4:
+        return k
+    commas = [k for k in ok if _ends_clause(cur[k])]
+    return commas[-1] if commas else len(cur) - 1
 
 
 # ---------- picking moments ----------
@@ -277,28 +334,79 @@ def opened_at(click, changes, duration):
     return min(duration, (page + 1.0) if page is not None else click["t"] + 1.2)
 
 
-def pick_spread(stars, n):
+SETTLE_MAX = 4.0    # s: how long after a page opened to wait for it to finish drawing
+SETTLE_SHARE = 0.9  # take the first frame with this share of the page's most detailed frame
+
+
+def settle(anchor, frames, clicks, rec):
+    """A page that just opened is often still drawing (grey boxes where its pictures will be). Move a
+    "page" or "opened" moment to the first frame captured on the same page, before the next click and
+    within SETTLE_MAX s, that shows nearly as much as the page ever did in that time. Detail = the
+    frame's JPEG size (a drawn page compresses far worse than grey placeholders). Returns the new time."""
+    t = anchor["t"]
+    stop = min(t + SETTLE_MAX, min([c["t"] for c in clicks if c["t"] > t - 0.3] or [t + SETTLE_MAX]) - 0.05)
+    near = [f for f in frames if abs(f["t"] - t) <= RAW_NEAR and f.get("kind") != "click"]
+    if not near or stop <= t:
+        return t
+    first = min(near, key=lambda f: abs(f["t"] - t))
+    page, mon = page_key(first.get("window")), first["monitor"]
+    run = []
+    for f in sorted(frames, key=lambda f: f["t"]):
+        if f["t"] < first["t"] or f.get("kind") == "click" or f["monitor"] != mon:
+            continue
+        if f["t"] > stop or page_key(f.get("window")) != page:
+            break
+        try:
+            run.append((f["t"], os.path.getsize(os.path.join(rec, "frames_raw", f["file"]))))
+        except OSError:
+            continue
+    if len(run) < 2:
+        return t
+    top = max(s for _, s in run)
+    return max(t, next(ft for ft, s in run if s >= SETTLE_SHARE * top))
+
+
+def signature(path):
+    """A tiny grey thumbnail of a rendered frame (its time stamp covered), to spot two images of the same screen."""
+    try:
+        im = Image.open(path).convert("L").resize((96, 54), Image.BILINEAR)
+    except OSError:
+        return None
+    a = np.asarray(im, np.float32)
+    a[:6, :24] = 0
+    return a
+
+
+SAME_SCREEN = 4.0   # mean grey-level difference (0-255) under which two frames show the same screen
+
+
+UNPOINTED = ("page", "opened")  # moments about the page: anywhere else the cursor position is the point
+SAME_SPOT = 200     # px (screen): cursors further apart than this point at different things
+
+
+def same_screen(a, b):
+    return a is not None and b is not None and float(np.abs(a - b).mean()) < SAME_SCREEN
+
+
+def pick_spread(stars, n, same=None):
     """n of the starred frames, best tier first (where they said "this"/"here", then clicks and new
-    pages, then the rest); within a tier that doesn't all fit, spread over the recording."""
-    if len(stars) <= n:
+    pages, then the rest); within a tier that doesn't all fit, spread over the recording.
+    same(a, b) -> True skips a frame showing the same screen as one already chosen (the paste points
+    its note at that image instead), so every attached image shows something new."""
+    if len(stars) <= n and same is None:
         return list(stars)
     chosen = []
+
     def tier_of(a):
         return a.get("star_rank", key_rank(a))
     for tier in sorted({tier_of(a) for a in stars}):
         group = [a for a in stars if tier_of(a) == tier]
-        room = n - len(chosen)
-        if room <= 0:
-            break
-        if len(group) <= room:
-            chosen += group
-            continue
-        picked = []
-        while len(picked) < room:  # farthest from everything already chosen
-            best = max((a for a in group if a not in picked),
-                       key=lambda a: min([abs(a["t"] - c["t"]) for c in chosen + picked] or [0.0]))
-            picked.append(best)
-        chosen += picked
+        while group and len(chosen) < n:  # farthest from everything already chosen
+            best = max(group, key=lambda a: min([abs(a["t"] - c["t"]) for c in chosen] or [0.0]))
+            group.remove(best)
+            if same is not None and any(same(best, c) for c in chosen):
+                continue
+            chosen.append(best)
     return sorted(chosen, key=lambda a: a["t"])
 
 
@@ -536,6 +644,11 @@ def build(rec, meta, raw_meta, kept, words, exe, model_used, max_images=PASTE_IM
                 target = {"t": t, "kind": "opened", "label": "what that click opened"}
                 en["anchors"] = sorted(en["anchors"] + [target], key=lambda a: a["t"])
         targets.append((en, best, target))
+    for en in entries:  # a page that just opened: wait until it has drawn
+        for a in en["anchors"]:
+            if a["kind"] in ("page", "opened"):
+                a["t"] = settle(a, meta["frames"], meta["clicks"], rec)
+        en["anchors"].sort(key=lambda a: a["t"])
     flat = [a for en in entries for a in en["anchors"]]
     for i, a in enumerate(flat, start=1):
         a["n"] = i
@@ -545,6 +658,13 @@ def build(rec, meta, raw_meta, kept, words, exe, model_used, max_images=PASTE_IM
         results = list(ex.map(lambda a: render(src, a, a["n"], out_dir, track, monitors), flat))
     for a, names in zip(flat, results):
         a["files"] = names
+    _sig = {}
+
+    def sig_of(a):
+        name = a["files"][0]
+        if name not in _sig:
+            _sig[name] = signature(os.path.join(out_dir, name))
+        return _sig[name]
     for en, best, target in targets:
         pick = target if target.get("files") else best if best.get("files") else None
         if pick is None:
@@ -554,6 +674,14 @@ def build(rec, meta, raw_meta, kept, words, exe, model_used, max_images=PASTE_IM
             pick["star"] = pick["files"][0]
             # a note they took back ("never mind") goes to the back of the queue for the paste
             pick["star_rank"] = key_rank(best) + (10 if RETRACTED.search(en["note"]["text"]) else 0)
+            # a note that went on to click through to another screen gets that screen too: one star per
+            # note would leave it out (a long note can be "like this one ... but with a floral border" + click)
+            went = [a for a in en["anchors"] if a.get("files") and a is not pick and a["kind"] in ("page", "opened")
+                    and a["t"] > pick["t"] and any(a["t"] - 4.0 <= c["t"] <= a["t"] for c in meta["clicks"])]
+            for a in reversed(went):
+                if not same_screen(sig_of(a), sig_of(pick)):
+                    a["star"], a["star_rank"] = a["files"][0], pick["star_rank"] + 0.5
+                    break
     if not any(a.get("star") for a in flat):  # nothing said: star each stretch's most telling moment
         for en in entries:
             have = [a for a in en["anchors"] if a.get("files")]
@@ -561,9 +689,33 @@ def build(rec, meta, raw_meta, kept, words, exe, model_used, max_images=PASTE_IM
                 best = min(have, key=lambda a: (key_rank(a), a["t"]))
                 best["star"] = best["files"][0]
     stars = [a for a in flat if a.get("star")]
-    attach = pick_spread(stars, max_images) if max_images else []
-    for a in attach:
-        a["attached"] = True
+
+    def where(a):
+        return (a["click"]["x"], a["click"]["y"]) if a.get("click") else cursor_at(track, a["t"])
+
+    def same(a, b):
+        """Same screen, and not pointing at two different things on it."""
+        if "draw" in (a["kind"], b["kind"]) or not same_screen(sig_of(a), sig_of(b)):
+            return False  # marks drawn on screen: too thin to tell apart on a thumbnail, never merged
+        if a["kind"] not in UNPOINTED and b["kind"] not in UNPOINTED:  # two pointing moments: where matters
+            pa, pb = where(a), where(b)
+            if pa and pb and np.hypot(pa[0] - pb[0], pa[1] - pb[1]) > SAME_SPOT:
+                return False
+        return True
+    attach = pick_spread(stars, max_images, same) if max_images else []
+    for i, a in enumerate(attach, start=1):
+        a["attached"] = i
+        a["window"] = window_at(windows, a["t"])
+        try:  # the image's number in its corner, so a chat that reorders attachments can't mix them up
+            path = os.path.join(out_dir, a["star"])
+            stamp(Image.open(path).convert("RGB"), "%d · %s" % (i, fmt(a["t"]))).save(path, quality=82)
+        except OSError:
+            pass
+    for a in stars:  # a starred frame left out because it shows the same screen as an attached one
+        if not a.get("attached"):
+            twin = next((b for b in attach if same(a, b)), None)
+            if twin is not None:
+                a["same_as"] = twin["attached"]
 
     when = meta["started_at"].replace("T", " ")[:16]
     video = os.path.join(rec, "preview.mp4")
@@ -594,6 +746,37 @@ def silent_text(en, windows):
     return "(no talking%s)" % (": " + "; ".join(bits) if bits else "")
 
 
+BROWSER = re.compile(r"\s[-–—]\s(Google Chrome|Microsoft​? Edge|Mozilla Firefox|Brave|Opera|Safari|Arc)$")
+
+
+def window_at(windows, t):
+    """The window title in front at t (the last change at or before it)."""
+    title = None
+    for w in windows:
+        if w["t"] > t + 0.3:
+            break
+        title = w["title"]
+    return title
+
+
+def short_title(title):
+    t = BROWSER.sub("", page_key(title))
+    return t if len(t) <= 60 else t[:57].rstrip() + "..."
+
+
+def caption(a):
+    """What an attached image shows, for its note's line: number, time, why it was picked, the page."""
+    why = {"word": "where I said %s" % a.get("label", ""), "page": "the page that opened",
+           "opened": "the page that opened", "draw": "the marks I drew", "rest": "where my cursor stopped",
+           "click": "the back/forward button" if a.get("nav") else "my click",
+           "mid": "what was on screen"}.get(a["kind"])
+    n = a.get("attached")
+    bits = ["image %d" % n if type(n) is int else "image", fmt(a["t"])] + ([why] if why else [])
+    if a.get("window") and short_title(a["window"]):
+        bits.append("on \"%s\"" % short_title(a["window"]))
+    return "[%s]" % " · ".join(bits)
+
+
 def paste_text(entries, when, duration, n_attached, n_stars, review, video, windows):
     lines = [
         "Screen recording, %s, %s long. I talked through what I want while pointing and clicking on my screen."
@@ -602,14 +785,20 @@ def paste_text(entries, when, duration, n_attached, n_stars, review, video, wind
     if n_attached:
         drew = any(a["kind"] == "draw" and a.get("attached") for en in entries for a in en["anchors"])
         lines.append(("The attached image is the key moment, stamped with its time in the corner. " if n_attached == 1 else
-                      "The %d attached images are the key moments, each stamped with its time in the corner. " % n_attached)
+                      "The %d attached images are the key moments, numbered in the order they happened; each one's "
+                      "number and time are in its top-left corner and the note it goes with names it. " % n_attached)
                      + "Red ring = a click, yellow ring = my cursor, orange line = where my cursor just moved. "
                      + ("Lime marks = what I drew on screen to point things out. " if drew else "") +
                      "\"This\" or \"here\" means where my cursor is. Read every note, then look at its image.")
     lines.append("")
     for en in entries:
-        star = next((a for a in en["anchors"] if a.get("attached")), None)
-        tail = "  [image %s]" % fmt(star["t"]) if star else ""
+        refs = [caption(a) for a in en["anchors"] if a.get("attached")]
+        named = {a["attached"] for a in en["anchors"] if a.get("attached")}
+        for a in en["anchors"]:
+            if a.get("same_as") and a["same_as"] not in named:
+                refs.append("[same screen as image %d]" % a["same_as"])
+                named.add(a["same_as"])
+        tail = ("  " + " ".join(refs)) if refs else ""
         if en["kind"] == "note":
             lines.append("[%s] %s%s" % (fmt(en["note"]["start"]), en["note"]["text"], tail))
         else:
@@ -656,8 +845,9 @@ def review_text(rec, entries, when, duration, n_frames, model_used, meta, video,
                 continue
             full, zoom = a["files"]
             star = a.get("star")
-            lines.append("- %s %s: %s`frames/%s` · %s`frames/%s`" % (
-                fmt(a["t"]), a["label"], "★ " if star == full else "", full, "★ " if star == zoom else "", zoom))
+            pasted = " (pasted as image %d)" % a["attached"] if type(a.get("attached")) is int else ""
+            lines.append("- %s %s: %s`frames/%s` · %s`frames/%s`%s" % (
+                fmt(a["t"]), a["label"], "★ " if star == full else "", full, "★ " if star == zoom else "", zoom, pasted))
         lines.append("")
     return "\n".join(lines)
 

@@ -21,6 +21,14 @@ import rebuild  # noqa: E402
 
 APP = rebuild.APP
 REC = os.path.join(APP, "recordings")
+PY = os.path.join(APP, "venv", "Scripts", "python.exe")
+if not os.path.exists(PY):  # a worktree has no venv: use the python running this script
+    PY = sys.executable
+if not os.path.isdir(REC):  # a git worktree: recordings live in the main checkout (git-common-dir's parent)
+    import subprocess
+    _c = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=APP, capture_output=True, text=True).stdout.strip()
+    if _c:
+        REC = os.path.join(os.path.dirname(os.path.abspath(os.path.join(APP, _c))), "recordings")
 
 
 def frame_at(m, t):
@@ -36,7 +44,7 @@ def case(name, src, patch, scratch, code):
     patch(m, dst)
     with open(ev, "w", encoding="utf-8") as f:
         json.dump(m, f)
-    p = subprocess.run([os.path.join(APP, "venv", "Scripts", "python.exe"), "-I", os.path.join(code, "process.py"),
+    p = subprocess.run([PY, "-I", os.path.join(code, "process.py"),
                         dst, "--no-video"], cwd=APP, capture_output=True, text=True, encoding="utf-8",
                        errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     print("=== %s  exit %d  (%s)" % (name, p.returncode, dst))

@@ -4,14 +4,16 @@ Press a key, talk through what's on your screen, press it again, then paste into
 
 **What's new**
 - **Notes read like sentences.** A short pause no longer cuts a note in half, and "um" and "uh" are left out of the pasted text.
-- **Screenshots of finished pages.** When you open a page, Lookhere waits for it to finish loading before it takes the picture, so you no longer get grey boxes.
-- **No repeats.** You won't get two pictures of the same screen. The note says which picture it shares, and the spare slot goes to a different screen.
+- **Screenshots of finished pages.** When you open a page, Lookhere waits for it to finish loading before it takes that picture, so you get far fewer grey boxes.
+- **Fewer repeats.** When two pictures would show the same screen, Lookhere keeps one, says so in the note, and gives the spare slot to a different screen.
 - **Numbered pictures.** Each picture has its number and time in the corner, and its note says why it's there and which window it shows. A chat that shuffles your attachments can't mix them up.
 - **Choose how many pictures.** Settings now has "Screenshots in each paste": Notes only, 4, 9 or 15.
 - **Long recordings.** Lookhere now reads your voice in pieces of about five minutes, so an hour-long recording needs about the same memory as a short one. Before, a very long recording could run out of memory and paste without your words.
 
 **Good to know**
 - A note can still stop mid-sentence if you pause for a few seconds.
+- Notes come out cleanest with the larger voice model (a Windows PC with an NVIDIA card, or an Apple Silicon Mac).
+- On a very long recording a word can now and then be repeated where two pieces meet.
 - Recordings under about seven minutes are transcribed exactly as before.
 
 **Install**

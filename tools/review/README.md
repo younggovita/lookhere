@@ -179,3 +179,31 @@ without saving and restoring (the live-clipboard test is the only one that may).
   Left: "so so good" -> "So good" (so is in STUTTER); 111015 1:14 "this frame" folded into image 1 (same screen, known);
   with another transcript a note can still split mid-sentence ("...same words on the outside. The" / "third design").
   Tip: fixed_words.py and draw_cases need Windows paths (C:/...), not /c/... from Git Bash.
+- 2026-12-12 (1.0.2 release candidate, c153504, Setup ccaa4794; finished, verdict PASS with minors): check.py full = 13/13
+  PASS (53 unit tests, 1 skipped; pieces 98.9% same words; 30 min track +915 MB against a 1000 MB limit: thin margin).
+  Name scan origin/main..HEAD clean; the three settings PNGs show only stand-in mic names and C:\Users\you. No v1.0.2 tag
+  on origin. Installed test copy on this PC has no cuBLAS, so its worker is small.en on CPU: GPU + pieces in the BUILT app
+  was not run. Tip: set LOCALAPPDATA to a temp folder for the child and the installed worker reads config.json from
+  there (paths.DATA), so paste_images cases need no write to the real data folder. /NOICONS does not stop the Start
+  menu group (installer.iss has no AllowNoIcons): a test install leaves "Lookhere" shortcuts until it is uninstalled.
+  Reference rebuilt by the installed worker (small.en): 9 images, but the floral border pin page (1:12-1:14) is not
+  among them and 11 of 19 notes end mid-sentence (the CPU model hears longer pauses and other words than the GPU one).
+  Not a regression: 1.0.1 code with the same CPU words also lacks the border and has 16 mid-sentence notes; with GPU
+  words new = all four designs (0:20 0:34 0:39 0:56 1:14 1:36 2:05 2:34 2:51), 4 mid-sentence (1.0.1: 11). At 15 images
+  the CPU build does attach 1:14, but "15" gives 14 (the rest are same-screen). CPU build images 2 (0:34) and 4 (0:49)
+  are both the board, scrolled a little: same_screen says different. Pointing-moment images (0:39, 2:51) still show grey
+  placeholder tiles (only "page that opened" moments are settled). paste_images through the installed worker: 0 -> notes
+  only, 4 -> 4, "abc" and a broken file -> 9, -3 -> notes only; source: 1e999 crashes the build with OverflowError (no
+  paste), true -> 1 image, 7 -> 7 with no pill lit. All 15 saved recordings: old and new code give identical CPU word
+  lists. 60 min copy (reference x16, `long_copy.py`): installed worker exit 0, paste 495 s (small.en), peak working set
+  798 MB (3:46 copy: 562 MB), 12 pieces, 0 overlap seams, times in order, 4399 of 4448 words; source GPU: peak 1.94 GB
+  (3:46: 1.43 GB) vs 1.0.1 code 5.78 GB, paste 96 s. Both models start the piece after the 69 s pause with a repeated
+  word ("...this same. Same oval shape"; one pass: "this same oval shape"): 4 of 11 cuts, all the same spot of the
+  repeated recording. Whether the word is spoken twice was not listened to. "so so good" still loses a "so".
+  Selftest from the temp install (isolated data folder) ok=true. Not run: Settings row clicked in the built app, GPU
+  in the built app, Mac (process.py's pieces also wrap the MLX model; CI's self-test take is silent).
+  New helpers: `long_copy.py make|check` (a long copy: voice repeated N times, events time-shifted; then word counts
+  per repeat, doubled words, order), `seams.py <long_built> <single_built>` (the real cuts from chunk_plan and the
+  phrases each side of every cut), `sheet.py <built_copy> <out.jpg>` (contact sheet of the pasted images + same-screen
+  pairs; write it to temp only), `fixed_words.py --cpu-only` (record the CPU model's words). Memory of a worker: sample
+  the process AND its children (the venv python.exe is a launcher, its own working set is 4 MB).

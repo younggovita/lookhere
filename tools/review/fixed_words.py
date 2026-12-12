@@ -7,6 +7,7 @@ If words.json does not exist, the real speech race runs once and its words are s
 the only fair way to diff message.txt / attached images across revisions. Always --no-video. The copy is made
 by rebuild.py's copy()/apply() (call rebuild.py first, or copy by hand); this script only runs the worker.
 --config points load_config at a config.json (e.g. the main checkout's, read-only) for the word list / paste_images.
+--cpu-only (when words.json is being made) records the CPU model's words: what an installed copy without cuBLAS hears.
 """
 import json
 import os
@@ -36,6 +37,8 @@ def main():
         process.transcribe_race = lambda *a, **k: (saved["words"], saved["model"])
         process.load_models = lambda *a, **k: []
     else:
+        if "--cpu-only" in sys.argv:  # the words a PC without an NVIDIA card gets (small.en), no GPU/CPU race
+            process.MODELS = [m for m in process.MODELS if m[1] == "cpu"]
         real = process.transcribe_race
 
         def record(*a, **k):

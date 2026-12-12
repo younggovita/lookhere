@@ -68,6 +68,16 @@ without saving and restoring (the live-clipboard test is the only one that may).
   stand-ins, so the picture can go in the public repo. A stub app: no tray, hotkeys, recorder or clipboard;
   config.json is never written. For an older revision, copy ui_shot.py into an `old_app.py` copy's
   tools\review\ and run it from there.
+- `notes_stats.py <scratch> [--app=<old_app.py copy>] [--label=before|after] [--show]`: the note numbers over
+  EVERY saved recording, one row each plus a total: notes, notes ending mid-sentence (`mid`), notes ending "..."
+  because the speaker stopped for 6 s+ (`trail`), notes starting lower-case, longest note (words, seconds), words
+  in vs words in notes, words dropped from the text and whether any is not a filler/stutter (`bad`), order and
+  timestamps, images attached, same-screen image pairs, note lines naming an image. Each recording's word list is
+  saved once under `<scratch>\words\` and reused, so `--app=<old revision>` vs this checkout differ only by code
+  (the speech race differs run to run: never compare counts across different word lists). Builds copies only.
+  `--show` prints the mid-sentence notes' text: private, read it locally, never paste it into the repo.
+  Before/after: `old_app.py <rev> <dir>`, then run it twice with the same `<scratch>` (`--app=<dir> --label=before`,
+  then no `--app` and `--label=after`).
 - Paste checks worth repeating on any notes.py change: every attached image a different screen (`notes.signature`
   + `notes.same_screen` over paste.json's images), note lines ending mid-sentence, and the frames picked for
   "the page that opened" showing the page drawn (not grey placeholder boxes).
@@ -179,3 +189,23 @@ without saving and restoring (the live-clipboard test is the only one that may).
   Left: "so so good" -> "So good" (so is in STUTTER); 111015 1:14 "this frame" folded into image 1 (same screen, known);
   with another transcript a note can still split mid-sentence ("...same words on the outside. The" / "third design").
   Tip: fixed_words.py and draw_cases need Windows paths (C:/...), not /c/... from Git Bash.
+- 2026-12-12 (notes end at sentence ends, branch fix/notes-sentence-split-2026-12-12 off f2b571b): `notes_stats.py` over
+  the 15 saved recordings, same word lists both sides: notes ending mid-sentence 16 -> 1 (47 -> 41 notes), plus 1 note
+  that now ends "..." (the speaker stopped mid-sentence for 8 s). Guards: words in = words in notes (833) both sides, 8
+  words dropped from the text both sides (all "um"/"uh"), order/timestamps ok, longest note 57 words / 24.1 s -> 65 words /
+  29.0 s (one sentence may run to 32 s before it is cut; sentences are gathered up to 25 s), images 40 -> 37, same-screen
+  pairs 1 -> 2 (the new pair is two pointing moments 3 s apart on one page with the cursor in different places, which
+  the paste keeps on purpose). What caused the 16: the 25 s cap cutting inside a sentence (3), a pause inside a sentence (7: 1 s+ at a
+  comma, 2.5 s+ anywhere, 1 s+ once the note was 15 s), a page change at a comma (2), a word or two of the next
+  sentence left behind before a pause (2),
+  silence of 6 s+ mid-sentence (2). Left: one sentence of 41 s, cut once at its 5 s pause. Fewer, longer notes
+  mean fewer starred frames, so a note may now star one frame per 12 s (other "this"/"here" moments first); the font
+  recording (111015) still went 8 -> 5 images: the three gone were windows passed through while hunting for a file.
+  The earlier pass counted 11 on other word lists; on these it is 16. Pencil cases (`draw_cases.py`): same moments
+  pasted as f2b571b. Not checked: a real paste from the running app, the Mac path (same code).
+- `notes_edge.py`: made-up edge-case transcripts (no punctuation, one very long sentence, abbreviations,
+  questions, other languages, rapid page changes) through old and new `notes.py`; flags notes that end
+  mid-sentence, commas turned into full stops, "..." endings, late stamps and lost words.
+- `notes_side.py`: reads the `notes_stats.py` output folders and counts from the spoken words, not the pasted
+  text. `--text` prints private recording text: read it locally only, never paste it into a commit, test or log.
+- Test sentences must be made up on an unrelated topic. Never paraphrase a real recording: this repo is public.

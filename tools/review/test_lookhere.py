@@ -146,6 +146,224 @@ class CleanerNotes(unittest.TestCase):
         self.assertFalse(out[1]["text"][:1].isupper())  # mid-sentence: not capitalised
 
 
+def said(*parts):
+    """Made-up speech: strings are spoken one word every 0.4 s, numbers are seconds of silence."""
+    out, t = [], 0.0
+    for p in parts:
+        if isinstance(p, (int, float)):
+            t += p
+            continue
+        for w in p.split():
+            out.append(W(w, round(t, 2), round(t + 0.3, 2)))
+            t += 0.4
+    return out
+
+
+def ends_whole(note):
+    return note["text"][-1:] in ".?!" and not note["text"].endswith("...")
+
+
+class WholeSentences(unittest.TestCase):
+    """Notes end where sentences end (all transcripts here are made up)."""
+
+    def check_words(self, ws, out):
+        self.assertEqual([w for n in out for w in n["words"]], ws)  # every word once, in order
+        for a, b in zip(out, out[1:]):
+            self.assertLessEqual(a["end"], b["start"])
+
+    def test_cap_no_longer_cuts_a_sentence_in_two(self):
+        # 4 s sentence, then a 22 s one: 25 s from the start falls inside the second
+        ws = said("Here is the plan for the new shelf.", 0.5,
+                  "I want " + "a wide board and " * 12 + "one long shelf on the top.", 0.5,
+                  "Then paint all of it white.")
+        out = notes.group_notes(ws)
+        self.check_words(ws, out)
+        self.assertTrue(all(ends_whole(n) for n in out), [n["text"] for n in out])
+        self.assertTrue(all(n["end"] - n["start"] <= notes.SENTENCE_CAP for n in out))
+
+    def test_pause_at_a_comma_inside_a_sentence_does_not_split(self):
+        ws = said("They need to be quite thin and even and crisp and dry and cool,", 1.4, "like these two apples.")
+        out = notes.group_notes(ws)
+        self.assertEqual(len(out), 1, [n["text"] for n in out])
+
+    def test_three_second_pause_inside_a_sentence_does_not_split(self):
+        ws = said("The second loaf will go in this same deep", 3.2, "tin with a layer of rolled oats.")
+        self.assertEqual(len(notes.group_notes(ws)), 1)
+
+    def test_sentences_still_become_separate_notes_after_a_pause(self):
+        ws = said("This is the first thing that I want to say to you about the new garden today okay.", 1.5,
+                  "And this is the second thing.")  # 7 s, then a pause after the full stop
+        out = notes.group_notes(ws)
+        self.assertEqual([n["text"][:4] for n in out], ["This", "And "])
+
+    def test_six_seconds_of_silence_splits_and_the_note_trails_off(self):
+        ws = said("I forget the name, but it is near the,", 8.0, "no wait, I will check it later.")
+        out = notes.group_notes(ws)
+        self.check_words(ws, out)
+        self.assertEqual(len(out), 2)
+        self.assertTrue(out[0]["text"].endswith("near the..."), out[0]["text"])  # trailed off, said plainly
+        self.assertTrue(out[1]["text"].startswith("no wait"))  # still the same sentence: no capital
+        self.assertTrue(ends_whole(out[1]))
+
+    def test_opener_before_a_long_silence_goes_with_its_sentence(self):
+        ws = said("Put the kettle back on the shelf over here.", "And", 11.0, "then the last job is to sweep up.")
+        out = notes.group_notes(ws)
+        self.check_words(ws, out)
+        self.assertEqual(out[0]["text"], "Put the kettle back on the shelf over here.")
+        self.assertEqual(out[1]["text"], "And then the last job is to sweep up.")
+        then = next(w for w in ws if w["word"] == "then")
+        self.assertEqual(out[1]["start"], then["start"])  # stamped where the sentence gets going, not 11 s early
+        self.assertGreaterEqual(out[1]["start"] - out[0]["end"], 11.0)  # the silence stays between the notes
+
+    def test_pointing_opener_keeps_its_own_time(self):
+        ws = said("This", 7.0, "is the one I mean.")
+        out = notes.group_notes(ws)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["start"], 0.0)  # "This" is where they point: its moment stays inside the note
+        self.assertEqual(out[0]["text"], "This is the one I mean.")
+
+    def test_last_word_after_a_long_silence_stays_with_its_sentence(self):
+        ws = said("I want the hedge to look just like", 7.0, "this.")
+        out = notes.group_notes(ws)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["end"], ws[-1]["end"])  # the pointing word's time is inside the note
+
+    def test_sentence_under_the_sentence_cap_stays_whole(self):
+        ws = said("I want you to " + "take this and move it, " * 13 + "then save the file.")  # about 29 s
+        self.assertGreater(ws[-1]["end"] - ws[0]["start"], notes.NOTE_CAP)
+        self.assertEqual(len(notes.group_notes(ws)), 1)
+
+    def test_very_long_sentence_is_cut_at_its_pause(self):
+        ws = said("The third course will be a bit like this one,", 5.0,
+                  "with some cream around the side, " * 11 + "and two mints.")  # about 37 s, one sentence
+        out = notes.group_notes(ws)
+        self.check_words(ws, out)
+        self.assertEqual(len(out), 2, [n["text"] for n in out])
+        self.assertTrue(out[0]["text"].endswith("this one,"))
+        self.assertFalse(out[1]["text"][:1].isupper())
+        self.assertTrue(all(n["end"] - n["start"] <= notes.SENTENCE_CAP for n in out))
+
+    def test_run_on_sentence_is_cut_at_a_comma_before_a_joining_word(self):
+        ws = said("I water the pot and it drains a bit and leaves a pool under it " * 5
+                  + "and then it dries, but when I come back it fills up and stays there " * 4 + "and that is wrong.")
+        out = notes.group_notes(ws)  # about 60 s without a pause or a full stop
+        self.check_words(ws, out)
+        self.assertEqual(len(out), 2, [n["text"] for n in out])
+        self.assertTrue(out[0]["text"].endswith("dries,"))
+        self.assertTrue(out[1]["text"].startswith("but when"))
+        self.assertTrue(all(n["end"] - n["start"] <= notes.SENTENCE_CAP for n in out))
+
+    def test_comma_before_a_capitalised_opener_is_a_sentence_end(self):
+        ws = said("I walk through the hall to get to the back door out there on the left hand side of it "
+                  "and then I go down to the gate and I lean on it,", 0.2,
+                  "But when I step onto the wet grass it sinks down again.")
+        out = notes.group_notes(ws)  # 12 s+: a new note at the sentence end
+        self.assertEqual(len(out), 2)
+        self.assertTrue(out[0]["text"].endswith("lean on it."))  # reads as the full stop it is
+        self.assertTrue(out[1]["text"].startswith("But when"))
+        self.assertEqual(out[0]["words"][-1]["word"], "it,")  # the words themselves are untouched
+
+    def test_sentence_end_detection(self):
+        def ends(text):
+            ws = said(text)
+            return [w["word"] for i, w in enumerate(ws) if notes.sentence_end(ws, i)]
+        self.assertEqual(ends("Is it version 2.5 or 3.0? I think 3.0 is right."), ["3.0?", "right."])
+        self.assertEqual(ends("Use a serif, e.g. this one, vs. the plain one."), ["one."])
+        self.assertEqual(ends("Ask Dr. Lee or J. Park about it."), ["it."])
+        self.assertEqual(ends('He said "stop." Then he left!'), ['"stop."', "left!"])
+        self.assertEqual(ends("Boxes, tape etc. go here. Books etc. Then rest."), ["here.", "etc.", "rest."])
+        self.assertEqual(ends("So do I. Then we went."), ["I.", "went."])
+        self.assertEqual(ends("It is 1. 5 metres wide."), ["wide."])
+        self.assertEqual(ends("first one, and the second, but not this"), [])
+
+    def test_speech_without_any_punctuation_is_still_cut_at_pauses(self):
+        ws = said("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen", 3.0,
+                  "and then some more words follow here")
+        self.assertEqual(len(notes.group_notes(ws)), 2)
+
+    def test_dropped_filler_at_a_sentence_start_leaves_a_capital(self):
+        self.assertEqual(notes.clean_text(said("It works. Um, so we move on. Uh, and it, um, stays.")),
+                         "It works. So we move on. And it, stays.")
+        self.assertEqual(notes.clean_text(said("it is, um, fine")), "It is, fine")
+
+    def test_no_word_is_lost_or_doubled_whatever_the_pauses(self):
+        import random
+        rnd = random.Random(7)
+        bits = ["So this goes here,", "and that one too.", "Okay.", "I want it bigger, but not too big,",
+                "like this?", "Yes!", "um", "then the the next one", "And", "is e.g. the red one.", "no full stop here"]
+        for _ in range(200):
+            parts = []
+            for _ in range(rnd.randint(1, 40)):
+                parts += [rnd.choice(bits), rnd.choice([0, 0, 0.3, 1.2, 2.8, 6.5, 12.0])]
+            ws = said(*parts)
+            out = notes.group_notes(ws)
+            self.check_words(ws, out)
+            for n in out:
+                self.assertIn(n["start"], [w["start"] for w in n["words"][:3]])
+                self.assertEqual(n["end"], n["words"][-1]["end"])
+                self.assertLessEqual(n["end"] - n["start"], notes.SENTENCE_CAP + 0.01)
+
+
+class LongNoteImages(Tmp):
+    """A note that is a whole long sentence can point twice: both moments are pasted, each with its own note."""
+
+    def build(self, words, clicks, pages):
+        """notes.build with the frame renderer stubbed: every moment 'shows' the page in front at its time."""
+        shown = {}
+
+        def render(src, a, n, out_dir, track, monitors):
+            name = "%02d_full.jpg" % n
+            shown[name] = float(sum(1 for t, _ in pages if t <= a["t"]))
+            return [name, name]
+        olds = notes.render, notes.Sources, notes.signature
+        notes.render, notes.Sources = render, lambda *a, **k: None
+        notes.signature = lambda path: notes.np.full((54, 96), 40.0 * shown[os.path.basename(path)])
+        self.addCleanup(lambda: [setattr(notes, k, v) for k, v in zip(("render", "Sources", "signature"), olds)])
+        meta = {"duration": words[-1]["end"] + 1, "track": [], "monitors": [{}], "started_at": "2026-01-01T10:00:00",
+                "clicks": [{"t": t, "x": 5, "y": 5, "button": "left"} for t in clicks],
+                "frames": [{"t": t, "window": title, "monitor": 1, "file": "none.jpg", "kind": "change"}
+                           for t, title in pages]}
+        notes.build(self.tmp, meta, meta, [[0, meta["duration"]]], words, None, "test")
+        with open(os.path.join(self.tmp, "message.txt"), encoding="utf-8") as fh:
+            return [l for l in fh.read().splitlines() if l.startswith("[0:")]
+
+    def test_two_pointing_moments_in_one_sentence_are_both_pasted(self):
+        ws = said("We are going to cook these, but they are far too big for a pan so they need to be cut,", 4.0,
+                  "like these onions.")
+        second = [w for w in ws if notes.word_key(w) == "these"][1]["start"]
+        lines = self.build(ws, clicks=[second + 1.0], pages=[(0.0, "Recipes - Google Chrome"), (second + 1.5, "Onions - Google Chrome")])
+        self.assertEqual(len(lines), 1, lines)  # one sentence, one note
+        self.assertIn('[image 1 · 0:02 · where I said "these"', lines[0])
+        self.assertIn("[image 2 · ", lines[0])
+        self.assertIn('the page that opened · on "Onions"', lines[0])
+
+    def test_two_screens_pointed_at_without_a_click_are_both_pasted(self):
+        ws = said("I want the crust to be like this, with the dark glaze all the way round the edge of it,", 3.0,
+                  "and then the filling should be much more like this.")  # they switched windows with the keyboard
+        second = [w for w in ws if notes.word_key(w) == "this"][1]["start"]
+        lines = self.build(ws, clicks=[], pages=[(0.0, "Pies - Google Chrome"), (second - 2.0, "Tarts - Google Chrome")])
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn('where I said "this" · on "Pies"', lines[0])
+        self.assertIn('where I said "this" · on "Tarts"', lines[0])
+
+    def test_short_note_still_gets_one_image(self):
+        ws = said("Like this, or like this.")  # 2 s: two moments 1.2 s apart on one screen
+        lines = self.build(ws, clicks=[], pages=[(0.0, "Pies - Google Chrome")])
+        self.assertEqual(lines[0].count("[image "), 1, lines)
+
+    def test_click_after_the_note_belongs_to_the_next_note(self):
+        ws = said("Make it like this one but a bit wider and put the label under here on the left side please.", 0.6,
+                  "For the next part, I want two tarts, so let me open the page with all of the tarts on it now.")
+        here = next(w for w in ws if w["word"] == "here")["start"]
+        nxt = next(w for w in ws if w["word"] == "For")["start"]
+        ws = [dict(w, start=w["start"] + (3.0 if w["start"] >= nxt else 0), end=w["end"] + (3.0 if w["start"] >= nxt else 0))
+              for w in ws]  # 3.6 s between the sentences; the click falls 4.5 s after "here", inside the second
+        lines = self.build(ws, clicks=[here + 4.5], pages=[(0.0, "Recipes - Google Chrome"), (here + 5.0, "Tarts - Google Chrome")])
+        self.assertEqual(len(lines), 2, lines)
+        self.assertNotIn("Tarts", lines[0])
+        self.assertIn('on "Tarts"', lines[1])
+
+
 class SmarterPicks(Tmp):
     def frames(self, sizes, title="Shop - Google Chrome", t0=10.0, step=0.5):
         out = []

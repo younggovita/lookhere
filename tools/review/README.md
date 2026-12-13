@@ -207,3 +207,19 @@ without saving and restoring (the live-clipboard test is the only one that may).
   phrases each side of every cut), `sheet.py <built_copy> <out.jpg>` (contact sheet of the pasted images + same-screen
   pairs; write it to temp only), `fixed_words.py --cpu-only` (record the CPU model's words). Memory of a worker: sample
   the process AND its children (the venv python.exe is a launcher, its own working set is 4 MB).
+- 2026-12-13 (Mac build fix d8847e8, av==19.0.2 in constraints-mac.txt): the 1.0.2 Mac self-test failed because pip
+  picked PyAV 19.1.0 (1.0.1 had 19.0.2). Its wheel ships its own libharfbuzz; PyInstaller's one top-level
+  `Frameworks/libharfbuzz.0.dylib` link then pointed at `av/.dylibs` instead of `PIL/.dylibs`, and Pillow's
+  `_imagingft` failed to load (`_hb_ft_font_create_referenced` missing), so the worker died before review.md.
+  Quick check on any dmg: `7z l -slt <dmg>` and read the `Symbolic Link` of `Frameworks\libharfbuzz.0.dylib` and
+  `libfreetype.6.dylib` (both must be `PIL/.dylibs/...`) and the `av-<version>.dist-info` folder name.
+  The ~370 s self-test time is normal on GitHub's Macs (1.0.1: 381 s): the app waits 6 min for a mic it can't get.
+  selftest.json says `"ok": false` there even on a good run (no Screen Recording); build_mac.test passes it on
+  worker_exit 0 + review.md + message.txt + preview.mp4, so read those, not "ok". Windows is not affected (the app
+  venv also has av 19.1.0 and the built app stamps pictures fine). Only the CI install uses constraints-mac.txt:
+  a MacBook build or a from-source Mac install with a fresh venv still gets the newest PyAV.
+  The plain `git` on this PC's PATH (msys) shows constraints-mac.txt as modified in the worktree (mixed line
+  endings in the working copy), so build.py --publish refuses unless 'C:\Program Files\Git\cmd' is first on PATH.
+  publish() never changes an existing draft's target commit, and check_publishable accepts a commit that is on any
+  origin branch, not only main: check both by hand before a re-publish.
+  check.py's "memory flat on a long track" step sits on its 1000 MB limit (900, 915, 1001 MB on the same code).

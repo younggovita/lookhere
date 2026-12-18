@@ -37,6 +37,8 @@ MAX_GAP = 8.0       # seconds a note may go without a frame
 RAW_NEAR = 0.6      # a frame captured during the recording this close to a moment stands in for it
 RETRACTED = re.compile(r"\b(never ?mind|scratch that|forget (that|it)|ignore (that|it)|not that one)\b", re.I)
 CLICK_AFTER = 5.0   # s: a click this soon after "this"/"here" is what they were pointing at
+MORE_EVERY = 12.0   # s of note per starred frame: a note twice this long may star two moments
+MORE_APART = 3.0    # s: two starred frames of one note are at least this far apart
 PASTE_IMAGES = 9    # starred frames attached to the paste; with notes.txt that's 10 files, about ChatGPT's limit
 
 
@@ -97,6 +99,42 @@ def _ends_clause(w):
     return w["word"][-1:] in ".?!,;:"
 
 
+def _bare(word):
+    return word.lower().strip(" .,?!;:'\"-")
+
+
+# a full stop that does not end a sentence
+ABBREV = {"e.g.", "i.e.", "vs.", "mr.", "mrs.", "ms.", "dr.", "st.", "approx."}
+# words the speech model capitalises after a comma when it has really started a new sentence ("..., But when")
+OPENERS = {"but", "and", "so", "then", "also", "now", "okay", "ok", "well", "however", "because", "or", "yeah",
+           "anyway", "alright"}
+JOINERS = OPENERS | {"which", "where", "when", "while", "if", "like"}
+NOTE_CAP = 25.0      # s: sentences are gathered into a note up to this long
+SENTENCE_CAP = 32.0  # s: one sentence stays whole up to this long; a longer one is cut at its best pause or comma
+HARD_GAP = 6.0       # s of silence: always a new note, even inside a sentence
+
+
+def sentence_end(words, i):
+    """How words[i] ends a sentence: "full" (. ? !, also inside closing quotes), "soft" (a comma before a
+    capitalised opener: the speech model began a new sentence without a full stop), or None. Not ends:
+    abbreviations ("e.g."), an initial before a name ("J. Smith"), "etc." before a lower-case word, and a
+    number split at its decimal point ("1." "5")."""
+    t = words[i]["word"].strip().rstrip("\"')]\u201d\u2019")
+    nxt = words[i + 1]["word"].strip().lstrip("\"'([\u201c\u2018") if i + 1 < len(words) else ""
+    if t[-1:] in "?!":
+        return "full"
+    if t[-1:] == ".":
+        low = t.lower()
+        if (low in ABBREV or (low == "etc." and nxt[:1].islower())
+                or (len(t) == 2 and t[0].isupper() and t[0] != "I" and nxt[:1].isupper())
+                or (t[:-1].isdigit() and nxt[:1].isdigit())):
+            return None
+        return "full"
+    if t[-1:] == "," and nxt[:1].isupper() and _bare(nxt) in OPENERS:
+        return "soft"
+    return None
+
+
 FILLERS = {"um", "uh", "erm", "er", "uhm", "hmm", "mm", "mhm"}
 # words whose doubling is a stutter, never meant ("the the"); "that that", "had had", "no no" can be meant
 STUTTER = {"the", "a", "an", "i", "to", "and", "of", "in", "on", "it", "is", "we", "you", "so", "for", "with", "my"}
@@ -105,14 +143,18 @@ STUTTER = {"the", "a", "an", "i", "to", "and", "of", "in", "on", "it", "is", "we
 def clean_text(words, capital=True):
     """The words of a note as clean text: fillers ("um", "uh") and stutters ("the the") dropped, first
     letter capitalised when the note starts a sentence. Stutters only of words never doubled on purpose. Only the text changes: the words and their times stay as heard."""
-    out = []
+    out, opens = [], False
     for w in words:
         word = w["word"].strip()
         bare = word.lower().strip(".,?!;:'\"-")
         if bare in FILLERS:
             if out and word[-1:] in ".?!" and out[-1][-1:] not in ".?!,;:":
                 out[-1] += word[-1]  # "...that out um." keeps its full stop
+            elif out and out[-1][-1:] in ".?!" and word[:1].isupper():
+                opens = True  # "It works. Um, so we ..." -> "It works. So we ...": the next word opens the sentence
             continue
+        if opens:
+            word, opens = word[:1].upper() + word[1:], False
         if (out and out[-1][-1:].isalnum() and out[-1].lower() in STUTTER
                 and out[-1].lower() == word.lower().rstrip(".,?!;:")):
             if word[-1:] in ".?!,;:":
@@ -123,53 +165,160 @@ def clean_text(words, capital=True):
     return text[:1].upper() + text[1:] if capital else text
 
 
-def group_notes(words, changes=()):
-    """Notes end where a thought does: a sentence end once the note is >= 12 s, a pause >= 1 s once
-    >= 6 s if the last word ends a clause (else only a pause of 2.5 s+ or a note of 15 s+: a short breath
-    mid-sentence while clicking doesn't cut the sentence in two), or a page change once >= 4 s at a
-    clause end. Cap 25 s, split at the note's last sentence end when there is one. Fragments under 3
-    words join the nearer neighbour (if within 6 s)."""
-    notes, cur = [], []
-    ct = sorted(c["t"] for c in changes)
-    ci = 0
-    for w in words:
+def _unit(ws, kind, start=None):
+    return {"words": ws, "kind": kind, "start": ws[0]["start"] if start is None else start, "end": ws[-1]["end"]}
+
+
+def _by_pauses(ws):
+    """Speech with no punctuation at all has no sentences to keep whole: cut it at its pauses (1 s+ once
+    the piece is 15 s, 2.5 s+ once it is 6 s) and at the 25 s cap."""
+    out, cur = [], []
+    for w in ws:
         if cur:
             dur = cur[-1]["end"] - cur[0]["start"]
             gap = w["start"] - cur[-1]["end"]
-            while ci < len(ct) and ct[ci] <= cur[-1]["start"]:
-                ci += 1
-            paged = ci < len(ct) and ct[ci] <= w["start"]
-            clause = _ends_clause(cur[-1])
-            if ((gap >= 1.0 and dur >= 6 and (clause or gap >= 2.5 or dur >= 15))
-                    or (_ends_sentence(cur[-1]) and dur >= 12)
-                    or (paged and dur >= 4 and clause) or gap >= 6):
-                notes.append(cur)
+            if gap >= 1.0 and dur >= 6 and (gap >= 2.5 or dur >= 15):
+                out.append(cur)
                 cur = []
-            elif w["end"] - cur[0]["start"] > 25:
+            elif w["end"] - cur[0]["start"] > NOTE_CAP:
                 k = _cap_split(cur)
-                notes.append(cur[:k + 1])
+                out.append(cur[:k + 1])
                 cur = cur[k + 1:]
         cur.append(w)
+    return out + ([cur] if cur else [])
+
+
+def _split_long(ws):
+    """One sentence longer than SENTENCE_CAP, cut into as few pieces as fit: each cut at the best place
+    near an even share, a long pause first, then a comma (better still before "and", "but", "so")."""
+    out, a = [], 0
+    while True:
+        dur = ws[-1]["end"] - ws[a]["start"]
+        if dur <= SENTENCE_CAP or len(ws) - a < 6:
+            return out + [ws[a:]]
+        target = dur / int(np.ceil(dur / SENTENCE_CAP))
+        best = None
+        for k in range(a + 2, len(ws) - 3):  # at least 3 words either side
+            first = ws[k]["end"] - ws[a]["start"]
+            if first > SENTENCE_CAP:
+                break
+            gap = ws[k + 1]["start"] - ws[k]["end"]
+            clause = _ends_clause(ws[k])
+            score = (2 * min(gap, HARD_GAP) + (2 if clause else 0)
+                     + (1 if clause and _bare(ws[k + 1]["word"]) in JOINERS else 0)
+                     - 1.5 * abs(first - target) / target)
+            if best is None or score > best[0]:
+                best = (score, k)
+        k = best[1] if best else a + 2
+        out.append(ws[a:k + 1])
+        a = k + 1
+
+
+def _units(words):
+    """The words as the pieces a note is built from, in order. A piece is a whole sentence wherever it
+    can be. kind says how it ends: "full"/"soft" a sentence end, "trail" the speaker stopped mid-sentence
+    for HARD_GAP s or more, "cut" a sentence too long for one note (or speech with no punctuation), "open"
+    the words ran out."""
+    sents, cur = [], []
+    for i, w in enumerate(words):
+        cur.append(w)
+        kind = sentence_end(words, i)
+        if kind:
+            sents.append((cur, kind))
+            cur = []
     if cur:
-        notes.append(cur)
+        sents.append((cur, "open"))
+    out = []
+    for ws, kind in sents:
+        if kind == "open" and not any(_ends_clause(w) for w in ws):
+            parts = _by_pauses(ws)
+            out += [_unit(p, "cut") for p in parts[:-1]] + [_unit(parts[-1], "open")]
+            continue
+        parts, cur = [], [ws[0]]
+        for a, b in zip(ws, ws[1:]):  # a long silence inside the sentence: they stopped, then picked it up again
+            if b["start"] - a["end"] >= HARD_GAP:
+                parts.append(cur)
+                cur = []
+            cur.append(b)
+        parts.append(cur)
+        units, lead = [], None
+        for j, p in enumerate(parts):
+            if lead is not None:  # an opener of a word or two said before the silence goes with its sentence,
+                # stamped where the sentence gets going; unless the opener points ("This ... is the one"):
+                # then its own moment has to stay inside the note
+                points = any(word_key(w) in POINTING for w in lead)
+                units.append(_unit(lead + p, None, None if points else p[0]["start"]))
+                lead = None
+            elif len(p) < 3 and j + 1 < len(parts):
+                lead = p
+            elif len(p) < 3 and units:  # a last word or two after the silence ("... this."): kept with the rest
+                units[-1] = _unit(units[-1]["words"] + p, None, units[-1]["start"])
+            else:
+                units.append(_unit(p, None))
+        for j, u in enumerate(units):
+            last = j + 1 == len(units)
+            body = [w for w in u["words"] if w["start"] >= u["start"]]
+            pieces = _split_long(body)
+            pieces[0] = u["words"][:len(u["words"]) - len(body)] + pieces[0]
+            for m, p in enumerate(pieces):
+                end = (kind if last else "trail") if m + 1 == len(pieces) else "cut"
+                out.append(_unit(p, end, u["start"] if m == 0 else None))
+    return out
+
+
+def _end_mark(text, kind):
+    """A note's last character says how it ended: a soft sentence end (comma before "But ...") reads as a
+    full stop, and where the speaker trailed off into a long silence the text does too ("...")."""
+    if kind == "soft" and text[-1:] == ",":
+        return text[:-1] + "."
+    if kind == "trail" and text[-1:] not in ".?!":
+        return text.rstrip(",;:- ") + "..."
+    return text
+
+
+def group_notes(words, changes=()):
+    """Notes are whole sentences. A new note starts at a sentence end once the note is 12 s long, after
+    a pause of 1 s+ once it is 6 s, at a page change once it is 4 s, after 6 s of silence, or when the
+    next sentence would take it past 25 s. A pause inside a sentence does not cut it (a breath while
+    clicking), with three exceptions: 6 s of silence (the note then ends "..."), a sentence over 32 s
+    (cut at its best pause or comma), and speech with no punctuation at all (cut at its pauses). Notes
+    under 3 words join the nearer neighbour (if within 6 s)."""
+    notes = []  # each a unit: words, kind (how it ends), start, end
+    ct = sorted(c["t"] for c in changes)
+    ci = 0
+    for u in _units(words):
+        cur = notes[-1] if notes else None
+        if cur is not None and cur["kind"] in ("full", "soft"):
+            dur = cur["end"] - cur["start"]
+            gap = u["start"] - cur["end"]
+            while ci < len(ct) and ct[ci] <= cur["words"][-1]["start"]:
+                ci += 1
+            paged = ci < len(ct) and ct[ci] <= u["start"]
+            if not (gap >= HARD_GAP or dur >= 12 or (gap >= 1.0 and dur >= 6) or (paged and dur >= 4)
+                    or u["end"] - cur["start"] > NOTE_CAP):
+                notes[-1] = dict(cur, words=cur["words"] + u["words"], kind=u["kind"], end=u["end"])
+                continue
+        notes.append(u)
     i = 0
     while i < len(notes):
         n = notes[i]
-        if len(n) < 3 and len(notes) > 1:
-            gp = n[0]["start"] - notes[i - 1][-1]["end"] if i > 0 else None
-            gn = notes[i + 1][0]["start"] - n[-1]["end"] if i + 1 < len(notes) else None
+        if len(n["words"]) < 3 and len(notes) > 1:
+            gp = n["start"] - notes[i - 1]["end"] if i > 0 and notes[i - 1]["kind"] in ("full", "soft") else None
+            gn = notes[i + 1]["start"] - n["end"] if i + 1 < len(notes) and n["kind"] in ("full", "soft") else None
 
             def span(j):
-                return max(n[-1]["end"], notes[j][-1]["end"]) - min(n[0]["start"], notes[j][0]["start"])
-            choices = [(g, j) for g, j in ((gp, i - 1), (gn, i + 1)) if g is not None and g < 6 and span(j) <= 25]
+                return max(n["end"], notes[j]["end"]) - min(n["start"], notes[j]["start"])
+            choices = [(g, j) for g, j in ((gp, i - 1), (gn, i + 1)) if g is not None and g < 6 and span(j) <= NOTE_CAP]
             if choices:
                 _, j = min(choices)
-                notes[j] = notes[j] + n if j < i else n + notes[j]
+                a, b = (notes[j], n) if j < i else (n, notes[j])
+                notes[j] = dict(a, words=a["words"] + b["words"], kind=b["kind"], end=b["end"])
                 del notes[i]
                 continue
         i += 1
-    return [{"start": n[0]["start"], "end": n[-1]["end"], "words": n,
-             "text": clean_text(n, capital=i == 0 or _ends_sentence(notes[i - 1][-1]))}
+    return [{"start": n["start"], "end": n["end"], "words": n["words"],
+             "text": _end_mark(clean_text(n["words"], capital=i == 0 or notes[i - 1]["kind"] in ("full", "soft")),
+                               n["kind"])}
             for i, n in enumerate(notes)]
 
 
@@ -644,6 +793,20 @@ def build(rec, meta, raw_meta, kept, words, exe, model_used, max_images=PASTE_IM
                 target = {"t": t, "kind": "opened", "label": "what that click opened"}
                 en["anchors"] = sorted(en["anchors"] + [target], key=lambda a: a["t"])
         targets.append((en, best, target))
+        # A note is a whole sentence or several, so it can point more than once ("cook these ... like these
+        # onions"): every other "this"/"here" keeps its moment too, and the page its click opened.
+        en["more"] = []
+        for w in [x for x in en["anchors"] if x["kind"] == "word" and x.get("strong") and x is not best]:
+            soon = [c for c in meta["clicks"] if c.get("button") not in ("x1", "x2")
+                    and 0 < c["t"] - w["t"] <= CLICK_AFTER and c["t"] < en["hi"]]  # a later click is the next note's
+            shown = w
+            if soon:
+                t = opened_at(soon[-1], changes, duration)
+                shown = next((x for x in en["anchors"] if abs(x["t"] - t) < 0.4 and x["kind"] != "click"), None)
+                if shown is None:
+                    shown = {"t": t, "kind": "opened", "label": "what that click opened"}
+                    en["anchors"] = sorted(en["anchors"] + [shown], key=lambda x: x["t"])
+            en["more"].append((w, shown))
     for en in entries:  # a page that just opened: wait until it has drawn
         for a in en["anchors"]:
             if a["kind"] in ("page", "opened"):
@@ -682,6 +845,19 @@ def build(rec, meta, raw_meta, kept, words, exe, model_used, max_images=PASTE_IM
                 if not same_screen(sig_of(a), sig_of(pick)):
                     a["star"], a["star_rank"] = a["files"][0], pick["star_rank"] + 0.5
                     break
+            # a long note: one star for every MORE_EVERY s of it, the other pointing moments first, then
+            # the other pages it clicked through to; never two of one screen, never two within MORE_APART s
+            mine = [a for a in en["anchors"] if a.get("star")]
+            room = int(np.ceil((en["note"]["end"] - en["note"]["start"]) / MORE_EVERY)) - len(mine)
+            for a in [shown if shown.get("files") else w for w, shown in en.get("more", [])] + went:
+                if room <= 0:
+                    break
+                if a.get("star") or not a.get("files") or any(
+                        abs(a["t"] - m["t"]) < MORE_APART or same_screen(sig_of(a), sig_of(m)) for m in mine):
+                    continue
+                a["star"], a["star_rank"] = a["files"][0], pick["star_rank"] + 0.5
+                mine.append(a)
+                room -= 1
     if not any(a.get("star") for a in flat):  # nothing said: star each stretch's most telling moment
         for en in entries:
             have = [a for a in en["anchors"] if a.get("files")]
